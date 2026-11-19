@@ -70,9 +70,10 @@ exports.cancelBySalon = async (bookingId) => {
 
     const fullName = `${appointment.user.firstName} ${appointment.user.lastName}`
 
+    // The shop cancelled it: say so, not that the client did.
     const salonNotification = {
-      title: `Booking cancellation`,
-      body: `${fullName} has cancelled their booking on ${dateTime}.`,
+      title: `Booking cancelled`,
+      body: `You cancelled ${fullName}'s booking on ${dateTime}.`,
     }
 
     ThrowNotification(

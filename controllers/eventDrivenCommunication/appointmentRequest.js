@@ -104,7 +104,7 @@ exports.requestDeclined = (bookingId, reasonText) =>
     if (!ctx) return
     toClient(ctx, 'bookingRequestDeclined', {
       title: 'Booking request declined',
-      body: `${ctx.bookingData.salon.salonName} couldn't take your booking on ${ctx.when}${reasonText ? `: ${reasonText}` : '.'} You have not been charged.`,
+      body: `${ctx.bookingData.salon.salonName} couldn't take your booking on ${ctx.when}${reasonText ? `: ${String(reasonText).trim().replace(/[.!?]*$/, '.')}` : '.'} You have not been charged.`,
     })
   })
 
