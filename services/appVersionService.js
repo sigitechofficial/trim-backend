@@ -21,50 +21,71 @@ function versionFromReleaseName(name) {
 
 // ─── Android: Google Play Developer API ──────────────────────────────────────
 
+// Play keeps one open edit per app: when another server (e.g. cPanel and AWS
+// both checking at minute 0) opens its own edit, ours is deleted. Wait a random
+// moment and try again instead of skipping the whole hour.
+const PLAY_EDIT_ATTEMPTS = 3
+
 async function fetchFromPlayStore(packageName) {
-  try {
-    const auth = new google.auth.GoogleAuth({
-      keyFile: process.env.GOOGLE_SERVICE_ACCOUNT_KEY_PATH,
-      scopes: ['https://www.googleapis.com/auth/androidpublisher'],
-    })
-
-    const authClient = await auth.getClient()
-    const androidpublisher = google.androidpublisher({ version: 'v3', auth: authClient })
-
-    // Create a temporary edit to read track info (edits.tracks works across all googleapis versions)
-    const editResponse = await androidpublisher.edits.insert({ packageName })
-    const editId = editResponse.data.id
-
-    // Read production track within the edit
-    const trackResponse = await androidpublisher.edits.tracks.get({
-      packageName,
-      editId,
-      track: 'production',
-    })
-
-    // Delete the edit immediately — we only needed it to read the track
-    await androidpublisher.edits.delete({ packageName, editId }).catch(() => {})
-
-    const releases = trackResponse.data.releases || []
-    const completed = releases.find((r) => r.status === 'completed')
-
-    if (!completed) {
-      console.log(`[AppVersion] [android] [${packageName}] No completed release found in production track`)
+  for (let attempt = 1; attempt <= PLAY_EDIT_ATTEMPTS; attempt++) {
+    try {
+      return await readPlayProductionVersion(packageName)
+    } catch (err) {
+      const clash = /edit has been deleted/i.test(err.message || '')
+      if (clash && attempt < PLAY_EDIT_ATTEMPTS) {
+        const waitMs = 10000 + Math.floor(Math.random() * 30000)
+        console.log(
+          `[AppVersion] [android] [${packageName}] Edit clash (attempt ${attempt}), retrying in ${Math.round(waitMs / 1000)}s`,
+        )
+        await new Promise((resolve) => setTimeout(resolve, waitMs))
+        continue
+      }
+      console.error(`[AppVersion] [android] [${packageName}] Play Store fetch failed:`, err.message)
       return null
     }
+  }
+  return null
+}
 
-    // Play Console names releases like "32 (1.0.39)"; keep only the x.y.z part.
-    const version = versionFromReleaseName(completed.name)
-    if (!version) {
-      console.log(
-        `[AppVersion] [android] [${packageName}] No x.y.z version in release name "${completed.name}"`,
-      )
-    }
-    return version
-  } catch (err) {
-    console.error(`[AppVersion] [android] [${packageName}] Play Store fetch failed:`, err.message)
+async function readPlayProductionVersion(packageName) {
+  const auth = new google.auth.GoogleAuth({
+    keyFile: process.env.GOOGLE_SERVICE_ACCOUNT_KEY_PATH,
+    scopes: ['https://www.googleapis.com/auth/androidpublisher'],
+  })
+
+  const authClient = await auth.getClient()
+  const androidpublisher = google.androidpublisher({ version: 'v3', auth: authClient })
+
+  // Create a temporary edit to read track info (edits.tracks works across all googleapis versions)
+  const editResponse = await androidpublisher.edits.insert({ packageName })
+  const editId = editResponse.data.id
+
+  // Read production track within the edit
+  const trackResponse = await androidpublisher.edits.tracks.get({
+    packageName,
+    editId,
+    track: 'production',
+  })
+
+  // Delete the edit immediately — we only needed it to read the track
+  await androidpublisher.edits.delete({ packageName, editId }).catch(() => {})
+
+  const releases = trackResponse.data.releases || []
+  const completed = releases.find((r) => r.status === 'completed')
+
+  if (!completed) {
+    console.log(`[AppVersion] [android] [${packageName}] No completed release found in production track`)
     return null
   }
+
+  // Play Console names releases like "32 (1.0.39)"; keep only the x.y.z part.
+  const version = versionFromReleaseName(completed.name)
+  if (!version) {
+    console.log(
+      `[AppVersion] [android] [${packageName}] No x.y.z version in release name "${completed.name}"`,
+    )
+  }
+  return version
 }
 
 // ─── iOS: iTunes Lookup API ───────────────────────────────────────────────────
