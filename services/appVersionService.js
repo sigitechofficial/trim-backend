@@ -13,6 +13,12 @@ function parseVersion(version) {
   }
 }
 
+// "32 (1.0.39)" → "1.0.39", "1.0.39" → "1.0.39", anything without x.y.z → null
+function versionFromReleaseName(name) {
+  const match = String(name || '').match(/\d+\.\d+\.\d+/)
+  return match ? match[0] : null
+}
+
 // ─── Android: Google Play Developer API ──────────────────────────────────────
 
 async function fetchFromPlayStore(packageName) {
@@ -47,7 +53,14 @@ async function fetchFromPlayStore(packageName) {
       return null
     }
 
-    return completed.name || null
+    // Play Console names releases like "32 (1.0.39)"; keep only the x.y.z part.
+    const version = versionFromReleaseName(completed.name)
+    if (!version) {
+      console.log(
+        `[AppVersion] [android] [${packageName}] No x.y.z version in release name "${completed.name}"`,
+      )
+    }
+    return version
   } catch (err) {
     console.error(`[AppVersion] [android] [${packageName}] Play Store fetch failed:`, err.message)
     return null
@@ -130,4 +143,5 @@ module.exports = {
   fetchFromPlayStore,
   fetchFromAppStore,
   checkAndUpdateVersion,
+  versionFromReleaseName,
 }
