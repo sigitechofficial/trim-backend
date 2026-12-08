@@ -20,6 +20,9 @@ const CODE_TTL = 10 * 60 * 1000
 const MAX_ATTEMPTS = 5
 const MAX_SENDS = 5
 const RESEND_AFTER = 30 * 1000
+// Stage only (NODE_ENV=test): this fixed code also confirms a device, so testers
+// can log in with test emails they cannot open. Never accepted in production.
+const STAGE_TEST_CODE = process.env.NODE_ENV === 'test' ? '123456' : null
 
 const sha = (v) => crypto.createHash('sha256').update(String(v)).digest('hex')
 const deviceHashOf = (req) => {
@@ -157,7 +160,8 @@ async function verify(req) {
   await c.increment('attempts')
   const given = Buffer.from(sha(`code:${code}`))
   const want = Buffer.from(c.codeHash)
-  if (code.length !== 6 || !crypto.timingSafeEqual(given, want)) {
+  const stageCode = STAGE_TEST_CODE !== null && code === STAGE_TEST_CODE
+  if (code.length !== 6 || (!stageCode && !crypto.timingSafeEqual(given, want))) {
     const left = MAX_ATTEMPTS - c.attempts - 1
     return { ok: false, message: left > 0 ? `That code isn't right. ${left} tr${left === 1 ? 'y' : 'ies'} left.` : 'Too many wrong codes. Please log in again.' }
   }
