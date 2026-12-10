@@ -3278,8 +3278,8 @@ exports.bookAppointment = async (req, res, next) => {
   }
   if (!req.body.mobileVisit) {
     // A mobile-only business has no shop to visit (older apps can't ask for a home visit).
-    const shop = await salonDetail.findByPk(appointment.salonDetailId, { attributes: ['workMode'] })
-    if (shop?.workMode === 'mobile') {
+    const shop = await salonDetail.findByPk(appointment.salonDetailId, { attributes: ['workMode', 'addressPrivate'] })
+    if (mobileBarber.isPrivateAddress(shop)) {
       await releaseHold()
       throw new AppError('This barber only visits clients at home. Please update the app and choose your address.', 200)
     }

@@ -316,3 +316,64 @@ test('the barber keeps only the area of the address: before accept, once cancell
   assert.equal(addressHiddenReason({ status: 'complete', on: '2026-11-13' }, now), null)
   assert.equal(addressHiddenReason({ status: 'complete', on: '2026-11-12' }, now), 'visit_over')
 })
+
+test('a staff session (owner id in the token) is treated as that staff member, not the owner', async () => {
+  const { db, mb } = load()
+  const s = seed(db)
+  await mb.saveMySettings(s.owner.id, { enabled: true, radiusMiles: 10, fixedFee: 5 })
+  const { requestContext } = require('../helper/requestContext')
+  const req = {
+    user: { id: s.owner.id, staffUserId: s.staffUser.id },
+    branch: { staffUserId: s.staffUser.id, isOwner: false, employeeId: s.staffRow.id, salonId: s.shop.id },
+  }
+  const asStaff = (fn) => new Promise((resolve, reject) => requestContext(req, {}, () => fn().then(resolve, reject)))
+  const mine = await asStaff(() => mb.getMySettings(s.owner.id))
+  assert.equal(mine.role, 'staff')
+  assert.equal(mine.canEdit, false)
+  assert.equal(mine.canChangeWorkMode, false)
+  assert.equal(mine.setting.employeeId, s.staffRow.id)
+  await assert.rejects(asStaff(() => mb.saveMySettings(s.owner.id, { radiusMiles: 1 })), /owner needs to allow/)
+  await assert.rejects(asStaff(() => mb.setWorkMode(s.owner.id, 'mobile')), /Only the shop owner/)
+  await assert.rejects(asStaff(() => mb.teamSettings(s.owner.id)), /Only the shop owner/)
+  const ownerRow = db.mobileSetting.rows.find((r) => r.employeeId === s.ownerRow.id)
+  assert.equal(Number(ownerRow.radiusMiles), 10)
+  assert.equal(s.shop.workMode, 'both')
+})
+
+test('a manager / receptionist who takes no client bookings is not in the team list and cannot be allowed', async () => {
+  const { db, mb } = load()
+  const s = seed(db)
+  const desk = db.employee.seed({ userId: 99, salonDetailId: s.shop.id, isOwner: false, isExternalEmployee: false, deleted: false, status: true, bookable: false })
+  const team = await mb.teamSettings(s.owner.id)
+  assert.deepEqual(team.map((t) => t.employeeId), [s.ownerRow.id, s.staffRow.id])
+  await assert.rejects(mb.setStaffAllowed(s.owner.id, desk.id, true), /doesn't take client bookings/)
+  // An old row made before: still never offered to clients.
+  db.mobileSetting.seed({ employeeId: desk.id, salonDetailId: s.shop.id, enabled: true, allowedByOwner: true })
+  const info = await mb.mobileInfoFor([s.shop.id])
+  assert.ok(!info.get(s.shop.id).barbers.some((b) => b.employeeId === desk.id))
+})
+
+test('leaving "mobile only" keeps the base address private until a shop address is saved', async () => {
+  const { db, mb } = load()
+  const s = seed(db)
+  s.shop.workMode = 'mobile'
+  await mb.saveMySettings(s.owner.id, { enabled: true, radiusMiles: 5, fixedFee: 5 })
+  const out = await mb.setWorkMode(s.owner.id, 'both')
+  assert.equal(s.shop.workMode, 'both')
+  assert.equal(s.shop.addressPrivate, true)
+  assert.equal(out.addressPrivate, true)
+  const card = () => ({ id: s.shop.id, addressDB: { streetAddress: '9 Home Road', city: 'London', postalCode: 'SW11 1AA', lat: '51.4711', lng: '-0.1712' } })
+  const c1 = card()
+  await mb.decorateSalons([c1])
+  assert.equal(c1.mobile.mobileOnly, true)
+  assert.equal(c1.addressDB.streetAddress, 'London, SW11')
+  assert.equal(mb.isPrivateAddress(s.shop), true)
+  // Shop address saved (updateSalonAddress clears the flag): the address shows.
+  s.shop.addressPrivate = false
+  const c2 = card()
+  await mb.decorateSalons([c2])
+  assert.equal(c2.mobile.mobileOnly, false)
+  assert.equal(c2.addressDB.streetAddress, '9 Home Road')
+  // A shop that was never mobile only is not affected.
+  assert.equal(mb.isPrivateAddress({ workMode: 'both', addressPrivate: false }), false)
+})

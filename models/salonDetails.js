@@ -183,6 +183,14 @@ module.exports = (sequelize, DataTypes) => {
       allowNull: false,
       defaultValue: 'shop',
     },
+    // A mobile-only barber switched to 'both' / 'shop' but the saved address is
+    // still their private base: clients keep seeing only the area (and can only
+    // book home visits) until a shop address is saved.
+    addressPrivate: {
+      type: DataTypes.BOOLEAN,
+      allowNull: false,
+      defaultValue: false,
+    },
     // Branches (Step A). brandId null = a single shop. planSource 'brand' =
     // the brand's plan covers this branch. Pause/close don't reuse status
     // (status is the admin block).

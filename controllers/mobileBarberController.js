@@ -25,7 +25,10 @@ exports.saveMine = async (req, res) => {
 // { workMode: 'shop' | 'mobile' | 'both', confirm }
 exports.setWorkMode = async (req, res) => {
   const data = await mobileBarber.setWorkMode(req.user.id, req.body?.workMode, yes(req.body?.confirm))
-  return asked(res, data, () => ok(res, 'Saved.', data))
+  const msg = data?.addressPrivate && data?.workMode !== 'mobile'
+    ? 'Saved. Add your shop address in Shop Management: until then clients only see your area and can book home visits only.'
+    : 'Saved.'
+  return asked(res, data, () => ok(res, msg, data))
 }
 
 exports.team = async (req, res) => ok(res, 'Success.', { team: await mobileBarber.teamSettings(req.user.id) })

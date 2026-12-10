@@ -115,12 +115,17 @@ async function approverOf(req) {
 }
 
 const answered = (row) => `This request was already ${row.status === 'approving' ? 'being approved' : row.status}.`
+// Past its 7 days: the hourly job marks it expired and tells the requester;
+// until then it must not be approved or declined either.
+const isOverdue = (row, now = new Date()) => !!row.expiresAt && new Date(row.expiresAt) <= now
+const EXPIRED_MSG = 'This request has expired (not answered in 7 days). The team member can ask again.'
 
 /** POST /salon/v1/approvals/:id/approve */
 exports.approve = async (req, res) => {
   const row = await ownersRow(req, res)
   if (!row) return
   if (row.status !== 'pending') return reply(res, '0', answered(row))
+  if (isOverdue(row)) return reply(res, '0', EXPIRED_MSG)
   const done = await approvals.approve(row, { approver: await approverOf(req), accessToken: req.header('accessToken') })
   const [out] = await view([done])
   if (done.status === 'approved') return reply(res, '1', 'Approved. The change is made.', out)
@@ -133,6 +138,7 @@ exports.decline = async (req, res) => {
   const row = await ownersRow(req, res)
   if (!row) return
   if (row.status !== 'pending') return reply(res, '0', answered(row))
+  if (isOverdue(row)) return reply(res, '0', EXPIRED_MSG)
   const done = await approvals.decline(row, { approver: await approverOf(req), reason: req.body?.reason })
   const [out] = await view([done])
   return reply(res, '1', 'Declined.', out)

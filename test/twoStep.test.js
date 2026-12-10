@@ -45,3 +45,26 @@ test('a new app without a device id is told to update when a code is needed', as
   assert.equal(out.status, '0')
   assert.match(out.message, /update/)
 })
+
+test('signing a staff device out keeps the owner signed in on that phone once the staff member left it', async () => {
+  const models = require.cache[modelsFile].exports
+  let rows = []
+  models.deviceToken = {
+    findAll: async ({ where }) => rows.filter((r) => r.tokenId === where.tokenId),
+    destroy: async ({ where }) => { rows = rows.filter((r) => !(r.tokenId === where.tokenId && where.userId.includes(r.userId))) },
+  }
+  const device = (userId) => ({ userId, dvToken: 'phone-1', update: async () => {} })
+  const OWNER = 1, STAFF = 5
+
+  // Staff signed in now: both their row and the owner-id copy their token uses go.
+  rows = [{ tokenId: 'phone-1', userId: STAFF }, { tokenId: 'phone-1', userId: OWNER }]
+  await twoStep.signOut(device(STAFF), OWNER)
+  assert.deepEqual(rows, [])
+
+  // Staff logged out earlier, the owner signs in on the same phone: only an old
+  // listing is left for the staff member, and the owner stays signed in.
+  rows = [{ tokenId: 'phone-1', userId: OWNER }]
+  await twoStep.signOut(device(STAFF), OWNER)
+  assert.deepEqual(rows, [{ tokenId: 'phone-1', userId: OWNER }])
+  delete models.deviceToken
+})

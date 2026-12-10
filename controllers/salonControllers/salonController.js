@@ -1520,6 +1520,11 @@ exports.updateSalonAddress = async (req, res, next) => {
   const updatedData = await addressDBS.update(req.body, {
     where: { id: addressDBId },
   })
+  // A former mobile-only barber saved their shop address: it can be shown now.
+  await salonDetail.update(
+    { addressPrivate: false },
+    { where: { id: await actingSalonId(req), addressDBId, workMode: ['shop', 'both'], addressPrivate: true } },
+  )
   // userAddress.update({default: true}, {where: {id: attchedAddressId}});
   return res.json(returnFunction('1', 'Address updated successfully', {}, ''))
 }
@@ -3692,13 +3697,14 @@ exports.activeBlockCustomer = async (req, res, next) => {
 
 exports.salonOnlineOffline = async (req, res, next) => {
   const { isOnline } = req.body
-  await salonDetail.update({ isOnline }, { where: { userId: req.user.id } })
-  const status = isOnline ? 'Online' : 'Offline'
-
+  // Only the branch the app is working in (not every shop of the owner).
   const salon = await salonDetail.findOne({
     where: { id: await actingSalonId(req) },
     attributes: ['id'],
   })
+  if (!salon) return res.status(200).json(returnFunction('0', 'Shop not found.', {}, ''))
+  await salonDetail.update({ isOnline }, { where: { id: salon.id } })
+  const status = isOnline ? 'Online' : 'Offline'
 
   const socketInput = {
     event: 'online-offline',

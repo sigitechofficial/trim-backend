@@ -967,9 +967,14 @@ async function takingBookings(salonDetailId) {
 }
 
 // Renters on the free days before their own plan (status 'renter_switch', set by
-// sql/renter_own_subscription.sql): a reminder at 14, 7 and 1 days left, and a
-// notice once the free days have ended. Each goes out once.
+// sql/renter_own_subscription.sql): a reminder at 14, 7 and 1 days left, one on
+// the last day, and a notice once the free days have ended. Each goes out once.
 const PLAN_REMINDER_DAYS = [1, 7, 14]
+// renterPlanReminderDays holds the last one sent: 14, 7, 1, then ON_THE_DAY,
+// then 0 (ended). 0 already meant "ended" before the last-day reminder was
+// added, so the last day is stored as -1 and ranked between 1 and 0.
+const ON_THE_DAY = -1
+const reminderRank = (v) => (v === ON_THE_DAY ? 0.5 : v)
 
 async function runRenterPlanReminders() {
   let sent = 0
@@ -987,9 +992,10 @@ async function runRenterPlanReminders() {
     try {
       const until = String(s.registrationExpiryDate).slice(0, 10)
       const daysLeft = Math.round(DateTime.fromISO(until).diff(DateTime.fromISO(today()), 'days').days)
-      const step = daysLeft < 0 ? 0 : PLAN_REMINDER_DAYS.find((d) => daysLeft <= d)
+      const step = daysLeft < 0 ? 0 : daysLeft === 0 ? ON_THE_DAY : PLAN_REMINDER_DAYS.find((d) => daysLeft <= d)
       if (step === undefined) continue
-      if (s.renterPlanReminderDays !== null && s.renterPlanReminderDays !== undefined && s.renterPlanReminderDays <= step) continue
+      const last = s.renterPlanReminderDays
+      if (last !== null && last !== undefined && reminderRank(last) <= reminderRank(step)) continue
       // Claim this reminder so a second server running the job does not send it too.
       const [claimed] = await salonDetail.update(
         { renterPlanReminderDays: step },
@@ -1001,6 +1007,11 @@ async function runRenterPlanReminders() {
         ? {
             title: 'Your free days have ended',
             body: 'Choose your chair renter plan so clients can find and book you again.',
+          }
+        : step === ON_THE_DAY
+        ? {
+            title: 'Last free day today',
+            body: 'Your free days end today. Choose your chair renter plan to stay visible to clients from tomorrow.',
           }
         : {
             title: 'Choose your Trim plan',

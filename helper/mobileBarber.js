@@ -26,7 +26,7 @@ const {
   jobs,
 } = require('../models')
 const AppError = require('../utils/appError')
-const { shopWhere } = require('./branchScope')
+const { shopWhere, actorFor } = require('./branchScope')
 
 const WORK_MODES = ['shop', 'mobile', 'both']
 const FEE_TYPES = ['fixed', 'per_mile']
@@ -111,8 +111,15 @@ function serviceIdList(v) {
 }
 
 /** Can clients book this barber at home right now? */
+/** The shop's saved address must not be shown to clients (mobile-only base). */
+function isPrivateAddress(shop) {
+  return !!shop && ((shop.workMode || 'shop') === 'mobile' || !!shop.addressPrivate)
+}
+
 function isActive(setting, emp) {
   if (!setting?.enabled) return false
+  // A manager / receptionist who doesn't take client bookings can't go out either.
+  if (emp && !emp.isOwner && emp.bookable === false) return false
   return !!(emp?.isOwner || setting.allowedByOwner)
 }
 
@@ -145,9 +152,28 @@ function plainSetting(row, emp) {
 // Who is signed in: their employee row and business. A shop owner or chair
 // renter owns a salonDetails row; a staff member has an employee row in one.
 async function callerOf(userId) {
+  // A staff session carries the owner's user id (the staff member is
+  // staffUserId), so without this every staff member looked like the owner.
+  const req = require('./requestContext').currentRequest()
+  if (req?.user?.id != null && Number(req.user.id) === Number(userId)) {
+    const actor = await actorFor(req)
+    if (actor.staffUserId && !actor.isOwner) {
+      const emp = actor.employeeId
+        ? await employee.findOne({
+            where: { id: actor.employeeId, deleted: false },
+            attributes: ['id', 'isOwner', 'salonDetailId', 'userId', 'bookable'],
+          })
+        : null
+      if (!emp) throw new AppError('Account not found.', 200)
+      const staffShop = await salonDetail.findByPk(emp.salonDetailId, {
+        attributes: ['id', 'salonName', 'workMode', 'addressPrivate', 'isExternalEmployee', 'parentSalonId'],
+      })
+      return { emp, shop: staffShop, role: 'staff' }
+    }
+  }
   const shop = await salonDetail.findOne({
     where: { ...(await shopWhere(userId)), deleted: false },
-    attributes: ['id', 'salonName', 'workMode', 'isExternalEmployee', 'parentSalonId'],
+    attributes: ['id', 'salonName', 'workMode', 'addressPrivate', 'isExternalEmployee', 'parentSalonId'],
   })
   if (shop) {
     const emp = await employee.findOne({
@@ -163,7 +189,7 @@ async function callerOf(userId) {
   })
   if (!emp) throw new AppError('Account not found.', 200)
   const staffShop = await salonDetail.findByPk(emp.salonDetailId, {
-    attributes: ['id', 'salonName', 'workMode', 'isExternalEmployee', 'parentSalonId'],
+    attributes: ['id', 'salonName', 'workMode', 'addressPrivate', 'isExternalEmployee', 'parentSalonId'],
   })
   return { emp, shop: staffShop, role: 'staff' }
 }
@@ -176,6 +202,9 @@ async function getMySettings(userId) {
   return {
     role,
     workMode: shop?.workMode || 'shop',
+    // true: clients still see only the area of the saved address (it was the
+    // private base); saving a shop address makes it public.
+    addressPrivate: isPrivateAddress(shop),
     canChangeWorkMode: role !== 'staff',
     // Staff wait for the owner; everyone else decides for themselves.
     canEdit: role !== 'staff' || setting.allowedByOwner,
@@ -280,7 +309,11 @@ async function setWorkMode(userId, mode, confirm = false) {
     const ask = confirmTurnOff(await upcomingVisits({ salonDetailId: shop.id }), 'Your business still has')
     if (ask) return ask
   }
-  await salonDetail.update({ workMode: mode }, { where: { id: shop.id } })
+  // Leaving "mobile only": the saved address is still the private base (often
+  // home), so it stays hidden until the owner saves a shop address.
+  const patch = { workMode: mode }
+  if (shop.workMode === 'mobile' && mode !== 'mobile') patch.addressPrivate = true
+  await salonDetail.update(patch, { where: { id: shop.id } })
   return getMySettings(userId)
 }
 
@@ -288,12 +321,14 @@ async function setWorkMode(userId, mode, confirm = false) {
 async function teamSettings(ownerUserId) {
   const { shop, role } = await callerOf(ownerUserId)
   if (role === 'staff') throw new AppError('Only the shop owner can see this.', 200)
-  const team = await employee.findAll({
+  const all = await employee.findAll({
     where: { salonDetailId: shop.id, deleted: false, isExternalEmployee: false },
-    attributes: ['id', 'isOwner', 'position', 'status'],
+    attributes: ['id', 'isOwner', 'position', 'status', 'bookable'],
     include: [{ model: user, attributes: ['firstName', 'lastName', 'image'] }],
     order: [['isOwner', 'DESC'], ['id', 'ASC']],
   })
+  // Owner, and staff who take client bookings (not managers / receptionists who don't cut hair).
+  const team = all.filter((e) => e.isOwner || e.bookable !== false)
   const rows = await mobileSetting.findAll({ where: { employeeId: team.map((e) => e.id) } })
   const byEmp = new Map(rows.map((r) => [r.employeeId, r]))
   return team.map((e) => ({
@@ -312,9 +347,12 @@ async function setStaffAllowed(ownerUserId, employeeId, allowed, confirm = false
   if (role === 'staff') throw new AppError('Only the shop owner can change this.', 200)
   const staff = await employee.findOne({
     where: { id: employeeId, salonDetailId: shop.id, deleted: false, isOwner: false, isExternalEmployee: false },
-    attributes: ['id', 'salonDetailId', 'isOwner'],
+    attributes: ['id', 'salonDetailId', 'isOwner', 'bookable'],
   })
   if (!staff) throw new AppError('Team member not found.', 200)
+  if (allowed && staff.bookable === false) {
+    throw new AppError("This team member doesn't take client bookings, so they can't do home visits.", 200)
+  }
   const row = await mobileSetting.findOne({ where: { employeeId: staff.id } })
   if (!allowed && row?.allowedByOwner && !confirm) {
     const ask = confirmTurnOff(await upcomingVisits({ salonDetailId: shop.id, employeeIds: [staff.id] }), 'This team member still has')
@@ -336,7 +374,7 @@ async function activeSettingsFor(salonDetailIds) {
   if (!rows.length) return []
   const emps = await employee.findAll({
     where: { id: rows.map((r) => r.employeeId), deleted: false, status: true },
-    attributes: ['id', 'isOwner', 'salonDetailId'],
+    attributes: ['id', 'isOwner', 'salonDetailId', 'bookable'],
   })
   const empById = new Map(emps.map((e) => [e.id, e]))
   return rows.filter((r) => isActive(r, empById.get(r.employeeId))).map((r) => ({ row: r, emp: empById.get(r.employeeId) }))
@@ -375,7 +413,7 @@ async function mobileInfoFor(salonDetailIds) {
   const ids = [...new Set((salonDetailIds || []).filter(Boolean))]
   const out = new Map()
   if (!ids.length) return out
-  const shops = await salonDetail.findAll({ where: { id: ids }, attributes: ['id', 'workMode'] })
+  const shops = await salonDetail.findAll({ where: { id: ids }, attributes: ['id', 'workMode', 'addressPrivate'] })
   const active = await activeSettingsFor(ids)
   for (const s of shops) {
     const barbers = active
@@ -393,7 +431,8 @@ async function mobileInfoFor(salonDetailIds) {
         }
       })
     const workMode = s.workMode || 'shop'
-    out.set(s.id, { workMode, mobile: barbers.length > 0, mobileOnly: workMode === 'mobile', barbers })
+    // No public shop address yet: the app treats it as mobile only (area, home visits).
+    out.set(s.id, { workMode, mobile: barbers.length > 0, mobileOnly: isPrivateAddress(s), barbers })
   }
   return out
 }
@@ -433,7 +472,7 @@ async function quote({ salonDetailId, employeeId, lat, lng, serviceIds, on, star
   if (!employeeId) return { available: false, reason: 'Please choose a barber for a home visit.' }
   const emp = await employee.findOne({
     where: { id: employeeId, salonDetailId, deleted: false, status: true },
-    attributes: ['id', 'isOwner', 'salonDetailId'],
+    attributes: ['id', 'isOwner', 'salonDetailId', 'bookable'],
   })
   const row = emp && (await mobileSetting.findOne({ where: { employeeId: emp.id } }))
   if (!isActive(row, emp)) return { available: false, reason: 'This barber does not offer home visits.' }
@@ -791,6 +830,7 @@ module.exports = {
   feeFor,
   postcodeDistrict,
   maskAddress,
+  isPrivateAddress,
   isActive,
   callerOf,
   getMySettings,

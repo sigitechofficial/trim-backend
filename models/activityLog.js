@@ -21,6 +21,9 @@ module.exports = (sequelize, DataTypes) => {
     },
     {
       tableName: 'activityLogs',
+      // Summaries hold "→" and "£"; the database default (latin1) cannot.
+      charset: 'utf8mb4',
+      collate: 'utf8mb4_unicode_ci',
       updatedAt: false,
       indexes: [
         { fields: ['brandId', 'createdAt'], name: 'activityLogs_brand_created' },

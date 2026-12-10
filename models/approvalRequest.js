@@ -29,6 +29,9 @@ module.exports = (sequelize, DataTypes) => {
     },
     {
       tableName: 'approvalRequests',
+      // Summaries hold "→" and "£"; the database default (latin1) cannot.
+      charset: 'utf8mb4',
+      collate: 'utf8mb4_unicode_ci',
       indexes: [
         { fields: ['salonDetailId', 'status'], name: 'approvalRequests_salon_status' },
         { fields: ['requestedByUserId', 'status'], name: 'approvalRequests_requester_status' },

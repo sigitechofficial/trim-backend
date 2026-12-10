@@ -288,7 +288,7 @@ test('chair market: weekly rent and distance helpers', () => {
   assert.equal(km({ lat: null, lng: 1 }, { lat: 1, lng: 1 }), null)
 })
 
-test('renters on the free days get one reminder at 14, 7 and 1 days left, then one when they end', async () => {
+test('renters on the free days get one reminder at 14, 7 and 1 days left, on the last day, then one when they end', async () => {
   const { db, move, pushes } = load()
   const plusDays = (n) => DateTime.fromISO(today).plus({ days: n }).toISODate()
   const renter = db.user.seed({ firstName: 'Rex' })
@@ -305,8 +305,18 @@ test('renters on the free days get one reminder at 14, 7 and 1 days left, then o
   assert.deepEqual(await run(), [])
   salon.registrationExpiryDate = plusDays(1)
   assert.deepEqual(await run(), ['Choose your Trim plan'])
+  salon.registrationExpiryDate = plusDays(0)
+  assert.deepEqual(await run(), ['Last free day today'])
+  assert.deepEqual(await run(), [])
   salon.registrationExpiryDate = plusDays(-1)
   assert.deepEqual(await run(), ['Your free days have ended'])
+  assert.deepEqual(await run(), [])
+
+  // Sent the "ended" notice before the last-day reminder existed (stored 0): nothing again.
+  salon.renterPlanReminderDays = 0
+  salon.registrationExpiryDate = plusDays(0)
+  assert.deepEqual(await run(), [])
+  salon.registrationExpiryDate = plusDays(-3)
   assert.deepEqual(await run(), [])
 
   // A renter who bought their own plan gets no reminders.

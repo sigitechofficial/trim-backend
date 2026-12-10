@@ -278,10 +278,14 @@ async function devicesFor(ownerId, salonIds, currentHash) {
 async function signOut(row, byUserId) {
   if (row.dvToken) {
     const holders = await db.deviceToken.findAll({ where: { tokenId: row.dvToken }, attributes: ['userId'] })
-    // Only this person's session on that phone (and, for staff, the copy kept
-    // under the owner's id that their token uses).
-    const staffOwners = Number(row.userId) === Number(byUserId) ? [] : holders.map((h) => h.userId)
-    await db.deviceToken.destroy({ where: { tokenId: row.dvToken, userId: [row.userId, ...staffOwners] } })
+    // Only this person's session on that phone. A staff session also uses a
+    // copy under the owner's id; drop it only while that staff member is still
+    // signed in there. Once they logged out and the owner signed in on the same
+    // (shared) phone, that row is the owner's own session and must stay.
+    const isStaff = Number(row.userId) !== Number(byUserId)
+    const staffStillThere = isStaff && holders.some((h) => Number(h.userId) === Number(row.userId))
+    const ids = staffStillThere ? holders.map((h) => h.userId) : [row.userId]
+    await db.deviceToken.destroy({ where: { tokenId: row.dvToken, userId: ids } })
   }
   await row.update({ revokedAt: new Date(), revokedByUserId: byUserId })
 }

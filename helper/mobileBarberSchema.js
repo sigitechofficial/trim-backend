@@ -19,6 +19,7 @@ async function ensureMobileBarberSchema(db) {
   await db.visitReport.sync()
   await addMissingColumns(qi, 'salonDetails', {
     workMode: { type: DataTypes.STRING(16), allowNull: false, defaultValue: 'shop' },
+    addressPrivate: { type: DataTypes.BOOLEAN, allowNull: false, defaultValue: false },
   })
   await addMissingColumns(qi, 'bookings', {
     isMobileVisit: { type: DataTypes.BOOLEAN, allowNull: false, defaultValue: false },
