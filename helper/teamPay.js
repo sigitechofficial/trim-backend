@@ -245,6 +245,57 @@ async function afterPaySaved(req, employeeId, firstTime) {
   }
 }
 
+// ---- POST /pay-remind: a team member asks for their pay to be set ----
+
+/** Staff in this branch, other than `exceptId`, who have Team pay. */
+async function teamPayHolders(shopId, exceptId) {
+  const staff = await db.employee.findAll({
+    where: { salonDetailId: shopId, isOwner: { [Op.or]: [false, null] }, status: true, deleted: { [Op.or]: [false, null] } },
+    attributes: ['id', 'userId'],
+  })
+  const out = []
+  for (const m of staff) if (m.id !== exceptId && (await hasTeamPay(m.id, shopId))) out.push(m)
+  return out
+}
+
+/**
+ * The owner and anyone in the branch with Team pay get a push (and a row
+ * in their notifications). Once a day per team member.
+ */
+async function remind(req, res) {
+  const actor = await actorOf(req)
+  if (!actor.shopId || !actor.employeeId || actor.isOwner) return deny(res, 'Only team members can send this.')
+  const me = await db.employee.findByPk(actor.employeeId, { include: { model: db.employeeWagesMethod }, attributes: ['id', 'salonDetailId'] })
+  if (!me) return deny(res, 'This team member is not in your shop.')
+  if (me.employeeWagesMethod) return res.json({ status: '1', message: 'Your pay is already set.', data: { sent: false }, error: '' })
+
+  const salon = await db.salonDetail.findByPk(actor.shopId, { attributes: ['userId'] })
+  const managers = await teamPayHolders(actor.shopId, actor.employeeId)
+  const userIds = [...new Set([salon?.userId, ...managers.map((m) => m.userId)].map(Number).filter((n) => n > 0))]
+  if (!userIds.length) return deny(res, 'There is no one to remind.')
+
+  const who = await nameOfEmployee(actor.employeeId)
+  const title = 'Pay reminder'
+  const body = `${who} is asking you to set their pay.`
+  const dayStart = DateTime.now().setZone(SHOP_ZONE).startOf('day').toJSDate()
+  const already = await db.pushNotification.count({ where: { userId: userIds, title, body, createdAt: { [Op.gte]: dayStart } } })
+  if (already) return res.json({ status: '1', message: 'Reminder already sent today.', data: { sent: false }, error: '' })
+
+  const data = { type: 'team_pay', salonId: String(actor.shopId), employeeId: String(actor.employeeId) }
+  const devices = require('./staffDevices')
+  for (const userId of userIds) {
+    try {
+      const tokens = await devices.ownDeviceTokens([userId])
+      if (tokens.length) require('../utils/throwNotification')(tokens, { title, body }, { ...data }, userId)
+      else await db.pushNotification.create({ at: new Date(), title, body, data, userId })
+    } catch (err) {
+      console.error('[teamPay] reminder failed:', err.message)
+    }
+  }
+  const to = managers.length ? 'the shop owner and your manager' : 'the shop owner'
+  return res.json({ status: '1', message: `Reminder sent to ${to}.`, data: { sent: true }, error: '' })
+}
+
 // ---- GET /pay-status: what the home screen shows ----
 
 /**
@@ -329,4 +380,5 @@ module.exports = {
   afterPaySaved,
   describePay,
   status,
+  remind,
 }

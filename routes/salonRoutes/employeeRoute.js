@@ -35,6 +35,7 @@ router.use('/addWagesMethod', teamPay.addGuard)
 router.use(['/access-levels/create', '/access-levels/update'], teamPay.keepPayLevel)
 router.use(['/default-access-levels/create', '/default-access-levels/update'], teamPay.stripFromDefaults)
 router.get('/pay-status', catchAsync(teamPay.status))
+router.post('/pay-remind', catchAsync(teamPay.remind))
 // Step C: changing one person's access by hand to something other than their
 // custom role's levels takes them off the role (otherwise the next change to
 // the role would undo it). Saving the role's own levels keeps it.
