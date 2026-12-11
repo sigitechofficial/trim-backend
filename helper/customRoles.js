@@ -7,8 +7,9 @@
 // works as before; changing the role updates all of them at once.
 //
 // Safety: permissions only go up to what a Manager can be given; the owner's
-// own powers (subscription, branches, pay, adverts, approvals) are owner-only
-// routes, so no role can grant them.
+// own powers (subscription, branches, adverts, approvals) are owner-only
+// routes, so no role can grant them. "Team pay" is the one exception: the
+// owner may put it in a role (roles are owner-only), see helper/teamPay.
 const { Op } = require('sequelize')
 const db = require('../models')
 const AppError = require('../utils/appError')

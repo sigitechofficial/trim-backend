@@ -198,6 +198,10 @@ exports.AddEmployee = async (req, res, next) => {
   if (role === 'manager' && !(await require('../../helper/branchScope').actorFor(req)).isOwner) {
     return next(new appError('Only the shop owner can add a manager.', 200))
   }
+  // A chair renter's rent is their pay: only the owner, or someone with Team pay.
+  if (req.body?.isExternalEmployee == 'true' && !(await require('../../helper/teamPay').mayAddRenter(req))) {
+    return next(new appError('Only the shop owner can add a chair renter.', 200))
+  }
 
   // check if user with same eamil and phoneNum exists
   const salonDetails = await salonDetail.findOne({
@@ -467,6 +471,8 @@ exports.AddEmployee = async (req, res, next) => {
       phone: phoneNum,
       offerId: req.body.hiringOfferId,
     })
+    // Added by someone who can't set pay: the owner is told to set it.
+    if (!isExternalEmployeeCondition) require('../../helper/teamPay').newMemberWithoutPay(req, employeeData.id)
     // A chair renter hired with "Trim plan included": the shop covers their plan.
     if (joined?.coversPlan && externalEmployeeSalonId) {
       try {
@@ -591,7 +597,12 @@ exports.getWagesMethod = async (req, res, next) => {
     ________________________________________
 */
 exports.addWagesMethod = async (req, res, next) => {
-  const method = await employeeWagesMethod.create(req.body)
+  const employeeId = parseInt(req.body?.employeeId, 10)
+  const before = await employeeWagesMethod.findOne({ where: { employeeId } })
+  // One pay per person: a second "add" changes the first.
+  if (before) await before.update(req.body)
+  else await employeeWagesMethod.create(req.body)
+  await require('../../helper/teamPay').afterPaySaved(req, employeeId, !before)
   return res.json(
     returnFunction('1', 'Wages method added successfully!', {}, ''),
   )
@@ -960,6 +971,7 @@ exports.updateWagesMethod = async (req, res, next) => {
   } else {
     await employeeWagesMethod.create(req.body)
   }
+  await require('../../helper/teamPay').afterPaySaved(req, parseInt(req.body?.employeeId, 10), !method)
   return res.json(
     returnFunction('1', 'Employee wages method updated successfully!', {}, ''),
   )

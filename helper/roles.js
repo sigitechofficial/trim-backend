@@ -19,13 +19,16 @@ const LABELS = {
   takings: 'Takings & reports',
   activityLog: 'Activity log',
   exportClients: 'Export client list',
+  // Setting and changing team members' pay. Only the owner gives it (per
+  // person or in a custom role); nobody starts with it.
+  pay: 'Team pay',
 }
 
 // Starting levels by role (barbers start from the shop's defaults instead).
 const PRESETS = {
   // Managers: everything in their branches except takings, which the owner
   // can switch on per person (design §5.4).
-  manager: { ...Object.fromEntries(Object.keys(LABELS).map((k) => [k, 'high'])), takings: 'none', activityLog: 'low', exportClients: 'high' },
+  manager: { ...Object.fromEntries(Object.keys(LABELS).map((k) => [k, 'high'])), takings: 'none', activityLog: 'low', exportClients: 'high', pay: 'none' },
   receptionist: {
     appointments: 'high',
     teamMember: 'none',
@@ -42,6 +45,7 @@ const PRESETS = {
     takings: 'none',
     activityLog: 'none',
     exportClients: 'none',
+    pay: 'none',
   },
 }
 

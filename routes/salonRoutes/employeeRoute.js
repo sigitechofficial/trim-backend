@@ -24,24 +24,17 @@ router.param('employeeId', (req, res, next) => sameShop(req, res, next))
 router.param('salonDetailId', (req, res, next) => sameShop(req, res, next))
 // Owner-only team admin; access-level and pay edits are checked per member.
 router.use(['/default-access-levels/create', '/default-access-levels/update', '/active-deactive-employee', '/delete-employee'], ownerOnly)
-router.use(['/access-levels/create', '/access-levels/update', '/updateWagesMethod'], teamEditGuard)
-// A new team member sets their own pay method on first login (the app's
-// "Add wages method" step): themselves only, and only while they have none.
-// Anyone else goes through teamEditGuard as before.
-router.use('/addWagesMethod', async (req, res, next) => {
-  try {
-    const { resolveRequestActor } = require('../../helper/bookingRequestAccess')
-    const actor = req._actor || (req._actor = await resolveRequestActor(req))
-    const id = parseInt(req.body?.employeeId, 10)
-    if (actor.shopId && !actor.isOwner && id > 0 && id === actor.employeeId) {
-      const db = require('../../models')
-      if ((await db.employeeWagesMethod.count({ where: { employeeId: id } })) === 0) return next()
-    }
-    return teamEditGuard(req, res, next)
-  } catch (err) {
-    next(err)
-  }
-})
+router.use(['/access-levels/create', '/access-levels/update'], teamEditGuard)
+// Team pay (helper/teamPay): the owner, or someone the owner gave "Team pay".
+// Team members no longer set their own pay on first login: older apps that
+// still show that step get an answer that lets them carry on, and the owner
+// sets the pay.
+const teamPay = require('../../helper/teamPay')
+router.use('/updateWagesMethod', teamPay.updateGuard)
+router.use('/addWagesMethod', teamPay.addGuard)
+router.use(['/access-levels/create', '/access-levels/update'], teamPay.keepPayLevel)
+router.use(['/default-access-levels/create', '/default-access-levels/update'], teamPay.stripFromDefaults)
+router.get('/pay-status', catchAsync(teamPay.status))
 // Step C: changing one person's access by hand to something other than their
 // custom role's levels takes them off the role (otherwise the next change to
 // the role would undo it). Saving the role's own levels keeps it.

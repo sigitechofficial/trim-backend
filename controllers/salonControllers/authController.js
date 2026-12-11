@@ -900,6 +900,8 @@ exports.login = async (req, res, next) => {
     // also say who the staff member is (Step A, 0.1).
     token = signTocken(salon.userId, dvToken, { staffUserId: User.id });
     result.bookingRequests = requestsLevelFrom(result);
+    // Team pay comes only from the person's own levels, never the defaults.
+    result.pay = await require('../../middlewares/shopRole').staffLevel(employeeDetails.id, employeeDetails.salonDetailId, 'pay');
     response.data.accessLevels = result;
 
     if (!employeeDetails) {
@@ -917,11 +919,12 @@ exports.login = async (req, res, next) => {
     } else {
       // Step A: a manager/receptionist who doesn't take bookings needs no
       // services, hours or pay method before they can start.
+      // Team pay (11 Dec 2026): pay is set by the owner (or someone they
+      // allow), never by the team member, so it doesn't hold up the login.
       const isAllDataAvailable =
         employeeDetails.bookable === false ||
         (employeeDetails.employeeServices.length !== 0 &&
-          employeeDetails.times.length !== 0 &&
-          employeeDetails.employeeWagesMethod);
+          employeeDetails.times.length !== 0);
 
       response.status = isAllDataAvailable ? '4' : '5';
       response.message = 'Login successful';
@@ -1439,6 +1442,10 @@ exports.employeeSession = async (req, res, next) => {
     error: '',
   }
   result.bookingRequests = requestsLevelFrom(result)
+  // Team pay comes only from the person's own levels, never the defaults.
+  result.pay = employeeDetails
+    ? await require('../../middlewares/shopRole').staffLevel(employeeDetails.id, employeeDetails.salonDetailId, 'pay')
+    : 'none'
   response.data.accessLevels = result
 
   if (!employeeDetails) {
@@ -1455,11 +1462,11 @@ exports.employeeSession = async (req, res, next) => {
   } else {
     // Same rule as login: a manager/receptionist who doesn't take bookings
     // needs no services, hours or pay method.
+    // Pay is set by the owner, so it doesn't hold this up (Team pay).
     const isAllDataAvailable =
       employeeDetails.bookable === false ||
       (employeeDetails.employeeServices.length !== 0 &&
-        employeeDetails.times.length !== 0 &&
-        employeeDetails.employeeWagesMethod)
+        employeeDetails.times.length !== 0)
 
     response.status = isAllDataAvailable ? '1' : '2'
     response.message = 'Success'

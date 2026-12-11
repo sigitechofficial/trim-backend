@@ -28,7 +28,9 @@ async function staffLevel(employeeId, salonDetailId, key) {
   let row = await employeeAccess.findOne({ where: { employeeId, key }, attributes: ['level'] })
   if (!row) {
     const own = await employeeAccess.count({ where: { employeeId } })
-    if (!own) row = await employeeAccessDefault.findOne({ where: { salonDetailId, key }, attributes: ['level'] })
+    // Team pay is given per person (or role) by the owner, never by the
+    // shop's default levels.
+    if (!own && key !== 'pay') row = await employeeAccessDefault.findOne({ where: { salonDetailId, key }, attributes: ['level'] })
   }
   if (!row && FALLBACK[key]) return staffLevel(employeeId, salonDetailId, FALLBACK[key])
   return LEVELS.includes(row?.level) ? row.level : 'none'
