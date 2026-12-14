@@ -55,11 +55,22 @@ async function blockReason(actor, employeeId) {
 }
 
 // PATCH /updateWagesMethod
+/** null when the pay amount is fine, else what is wrong with it. */
+function valueProblem(body = {}) {
+  if (!('value' in body)) return null
+  const raw = String(body.value ?? '').trim()
+  const n = Number(raw)
+  if (raw === '' || !Number.isFinite(n)) return 'Please enter a valid amount.'
+  if (n < 0) return 'Pay cannot be less than 0.'
+  if (Number(body.wagesMethodId) === 1 && n > 100) return 'Percentage cannot be greater than 100'
+  return null
+}
+
 async function updateGuard(req, res, next) {
   try {
     const actor = await actorOf(req)
     req.actor = actor
-    const reason = await blockReason(actor, parseInt(req.body?.employeeId, 10))
+    const reason = await blockReason(actor, parseInt(req.body?.employeeId, 10)) || valueProblem(req.body)
     return reason ? deny(res, reason) : next()
   } catch (err) {
     return next(err)
@@ -77,13 +88,13 @@ async function addGuard(req, res, next) {
     const id = parseInt(req.body?.employeeId, 10)
     const target = await targetIn(id, actor.shopId)
     if (!target) return deny(res, 'This team member is not in your shop.')
-    if (actor.isOwner) return next()
+    if (actor.isOwner) return valueProblem(req.body) ? deny(res, valueProblem(req.body)) : next()
     const hasPay = (await db.employeeWagesMethod.count({ where: { employeeId: id } })) > 0
     if (id === actor.employeeId) {
       return hasPay ? deny(res, "You can't change your own pay.") : okNotSaved(res, 'Your pay is set by the shop owner.')
     }
     const reason = await blockReason(actor, id)
-    if (!reason) return next()
+    if (!reason) return valueProblem(req.body) ? deny(res, valueProblem(req.body)) : next()
     if (!hasPay && reason === 'Only the shop owner can set or change pay.') {
       return okNotSaved(res, "The shop owner will set this team member's pay.")
     }
