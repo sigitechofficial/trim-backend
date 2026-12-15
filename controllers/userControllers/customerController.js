@@ -3017,7 +3017,7 @@ exports.cancelAppointment = async (req, res, next) => {
     await jobs.update({ status: 'cancel' }, { where: { bookingId: appointment.id } })
     await saveCustomerCancellationReason(appointment.id, req.user.id, req.body)
     requestWithdrawn(appointment.id)
-    socketForCalendar({ appointmentId: bookingId, type: 'finish' })
+    socketForCalendar({ appointmentId: bookingId, type: 'finish', status: 'cancel' })
     return res
       .status(200)
       .json(response({ message: 'Booking request cancelled', data: {} }))
@@ -3143,7 +3143,7 @@ exports.cancelAppointment = async (req, res, next) => {
 
   calculatePayoutsOnBooking(appointment, finePercentage, 'cancel')
   cancelByCustomer(appointment.id) //Notifications etc
-  socketForCalendar({ appointmentId: bookingId, type: 'finish' })
+  socketForCalendar({ appointmentId: bookingId, type: 'finish', status: 'cancel' })
 
   employeeCommission.update(
     { appointmentClosed: true },
