@@ -66,7 +66,7 @@ const {
 } = require('../../utils/tapToPayAmount')
 const dateManipulation = require('../../utils/dateManipulation')
 const CustomDate = require('../../utils/currentDay')
-const { sendEvent } = require('../../socket_io')
+const { sendEvent, emitToRooms } = require('../../socket_io')
 const { employeeForSocket } = require('../../utils/socketUtilities')
 const { sendCouponNotificationToCustomers } = require('../eventDrivenCommunication/couponNotification');
 const { response } = require('../../utils/response')
@@ -5285,12 +5285,42 @@ exports.addBranch = async (req, res) => {
   }
 }
 
-exports.closeBranch = async (req, res) =>
-  res.json(returnFunction('1', 'Branch closed. Clients no longer see it.', await branchesHelper().closeBranch(req.user.id, req.params.salonId), ''))
+// A branch closed or reopened: the owner's phones (every branch room) and that
+// branch's team get 'branches-changed', so an open app fetches its branch list
+// again and leaves a closed branch. A phone that misses it finds out on its
+// next call ("You don't have access to this branch.").
+async function tellBranchesChanged(ownerUserId, salonId) {
+  try {
+    const shops = await salonDetail.findAll({ where: { userId: ownerUserId }, attributes: ['id'] })
+    const team = await employee.findAll({ where: { salonDetailId: salonId, deleted: { [Op.or]: [false, null] } }, attributes: ['id'] })
+    emitToRooms([...shops.map((s) => `${s.id}S`), ...team.map((e) => `${e.id}E`)], 'branches-changed', { salonId: Number(salonId) })
+  } catch (err) {
+    console.error('[branches] change event failed:', err.message)
+  }
+}
+
+exports.closeBranch = async (req, res) => {
+  const out = await branchesHelper().closeBranch(req.user.id, req.params.salonId)
+  tellBranchesChanged(req.user.id, out.salonId)
+  return res.json(returnFunction('1', 'Branch closed. Clients no longer see it.', out, ''))
+}
+
+// Every branch this login can open now (owner or staff), as login lists them.
+// The app calls it without x-salon-id when its branch was closed.
+exports.myOpenBranches = async (req, res) => {
+  const { branchesFor, staffUserIdFor } = require('../../helper/branchScope')
+  const list = await branchesFor(req, await staffUserIdFor(req))
+  const names = list.length ? await salonDetail.findAll({ where: { id: list.map((b) => b.salonId) }, attributes: ['id', 'salonName'] }) : []
+  const nameOf = new Map(names.map((n) => [n.id, n.salonName]))
+  const branches = list.map((b) => ({ salonId: b.salonId, name: nameOf.get(b.salonId) || '', role: b.role }))
+  return res.json(returnFunction('1', 'Branches', { branches }, ''))
+}
 
 exports.reopenBranch = async (req, res) => {
   try {
-    return res.json(returnFunction('1', 'Branch reopened.', await branchesHelper().reopenBranch(req.user.id, req.params.salonId), ''))
+    const out = await branchesHelper().reopenBranch(req.user.id, req.params.salonId)
+    tellBranchesChanged(req.user.id, out.salonId)
+    return res.json(returnFunction('1', 'Branch reopened.', out, ''))
   } catch (err) {
     if (err.data?.code === 'PLAN_LIMIT') return res.json(returnFunction('0', err.message, err.data, ''))
     throw err

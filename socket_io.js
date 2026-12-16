@@ -136,4 +136,14 @@ const sendEvent = async (userId, eventData) => {
   }
 }
 
-module.exports = { initializeWebSocket, sendEvent, authorizeSocket, mayJoin }
+// Send to several rooms at once (each socket gets it once). Nothing is stored
+// when a phone is offline: the app checks again on its own.
+const emitToRooms = (rooms, event, data) => {
+  try {
+    if (ioInstance && rooms.length) ioInstance.to(rooms).emit(event, data)
+  } catch (error) {
+    console.log(`Error while sending event: ${error}`)
+  }
+}
+
+module.exports = { initializeWebSocket, sendEvent, emitToRooms, authorizeSocket, mayJoin }

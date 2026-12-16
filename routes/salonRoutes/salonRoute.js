@@ -472,6 +472,8 @@ router.get('/branches/summary', catchAsync(salonController.branchesSummary))
 router.get('/brand-report', catchAsync(require('../../helper/brandReport').handler))
 router.get('/branches/day', catchAsync(salonController.branchesDay))
 router.get('/branches', catchAsync(salonController.myBranches))
+// Owner or staff: the branches this login can open now (after a branch closed).
+router.get('/my-branches', catchAsync(salonController.myOpenBranches))
 router.post('/branches', catchAsync(salonController.addBranch))
 router.patch('/branches/brand', catchAsync(salonController.renameBrand))
 router.post('/branches/:salonId/close', catchAsync(salonController.closeBranch))
