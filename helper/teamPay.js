@@ -315,7 +315,7 @@ async function remind(req, res) {
  * The owner sees everyone in all their branches who takes bookings and has
  * no pay yet; a staff member with Team pay sees their branch (without
  * themselves and others with Team pay); a team member is told when their
- * own pay isn't set.
+ * own pay isn't set. Each person comes with their branch's name.
  */
 async function status(req, res) {
   const actor = await actorOf(req)
@@ -371,7 +371,7 @@ async function status(req, res) {
         name: r.user ? `${r.user.firstName || ''} ${r.user.lastName || ''}`.trim() : '',
         joined: ukDay(r.createdAt),
         salonDetailId: r.salonDetailId,
-        branchName: shopIds.length > 1 ? r.salonDetail?.salonName || '' : '',
+        branchName: r.salonDetail?.salonName || '',
       })
     }
   }
