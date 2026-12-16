@@ -325,8 +325,10 @@ async function status(req, res) {
   let shopIds = []
   if (actor.isOwner) {
     const shop = await db.salonDetail.findByPk(actor.shopId, { attributes: ['userId'] })
+    // Open and paused branches only: a closed branch can't be opened to set
+    // pay, so its people would stay in the list for good.
     shopIds = (await db.salonDetail.findAll({
-      where: { userId: shop.userId, isExternalEmployee: { [Op.or]: [false, null] }, deleted: { [Op.or]: [false, null] } },
+      where: { userId: shop.userId, closedAt: null, isExternalEmployee: { [Op.or]: [false, null] }, deleted: { [Op.or]: [false, null] } },
       attributes: ['id'],
     })).map((s) => s.id)
     out.canSetPay = true
