@@ -85,6 +85,9 @@ router.use('/bookable', (req, res, next) =>
 router.use(require('../../middlewares/approvalGate'))
 router.get('/bookable/:employee', catchAsync(require('../../helper/bookable').show))
 router.post('/bookable', catchAsync(require('../../helper/bookable').change))
+// Own "Takes client bookings" (any login, own row only): Shop management shows
+// Mobile visits and Go live only to people who take bookings.
+router.get('/my-bookable', catchAsync(require('../../helper/bookable').mine))
 // for taking profile picture of customer
 const uploadSalonImgs = multer.diskStorage({
   destination: (req, file, cb) => {

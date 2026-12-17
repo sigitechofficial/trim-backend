@@ -97,4 +97,18 @@ async function change(req, res) {
     : `${name} takes client bookings here again.`, { bookable: true, needsSetup })
 }
 
-module.exports = { show, change, upcomingFor, othersTakingBookings, setupMissing }
+/**
+ * GET /salon/v1/employee/my-bookable — the logged-in person's own "Takes client
+ * bookings" in the open branch. The shop owner (and a chair renter, who owns
+ * their shop) always gets bookable: true; a staff login reads its own row only.
+ */
+async function mine(req, res) {
+  const actor = req._actor || (req._actor = await require('./bookingRequestAccess').resolveRequestActor(req))
+  if (!actor?.shopId) return reply(res, '0', 'Shop not found.')
+  if (actor.isOwner) return reply(res, '1', 'Bookable', { isOwner: true, bookable: true })
+  if (!actor.employeeId) return reply(res, '1', 'Bookable', { isOwner: false, bookable: false })
+  const e = await rowInBranch(actor.employeeId, actor.shopId)
+  return reply(res, '1', 'Bookable', { isOwner: false, employeeId: actor.employeeId, bookable: !!e?.bookable })
+}
+
+module.exports = { show, change, mine, upcomingFor, othersTakingBookings, setupMissing }
