@@ -15,6 +15,8 @@ const AppError = require('../utils/appError')
 const DUE_DAYS = 30
 const OPEN_BOOKING = ['pending', 'book', 'requested']
 const today = () => new Date().toISOString().slice(0, 10)
+// A due date in messages, as the apps show dates: "31 Dec 2026" (UK).
+const dueDay = (d) => require('luxon').DateTime.fromJSDate(new Date(d)).setZone('Europe/London').toFormat('d LLL yyyy')
 // MariaDB hands JSON columns back as text.
 const parseJson = (v) => { if (typeof v !== 'string') return v ?? null; try { return JSON.parse(v) } catch { return null } }
 const fullName = (u) => `${u?.firstName || ''} ${u?.lastName || ''}`.trim()
@@ -36,6 +38,20 @@ async function siblingBranches(salonDetailId) {
     where: { brandId: shop.brandId, id: { [Op.ne]: shop.id }, isExternalEmployee: { [Op.or]: [false, null] } },
     attributes: ['id', 'salonName'],
   })
+}
+
+/**
+ * A repeat client: a completed booking at this branch, or at another branch of
+ * the same business when the client shares their details across branches.
+ */
+async function isRepeatClient(salonDetailId, customerId) {
+  if (!customerId || customerId <= 0) return false
+  const here = await db.booking.count({ where: { salonDetailId, customerId, status: 'complete' } })
+  if (here > 0) return true
+  const others = await siblingBranches(salonDetailId)
+  if (!others.length || !(await getSharing(customerId))) return false
+  const there = await db.booking.count({ where: { salonDetailId: others.map((b) => b.id), customerId, status: 'complete' } })
+  return there > 0
 }
 
 /**
@@ -146,7 +162,7 @@ async function askToDelete(customerId, salonDetailId) {
   const mine = await myShops(customerId)
   const group = mine.find((g) => (shop.brandId ? g.brandId === shop.brandId : g.salonDetailId === shop.id))
   if (!group) throw new AppError(`${shop.salonName} holds no data about you.`, 200)
-  if (group.request?.status === 'pending') throw new AppError(`You already asked ${group.name}. They have until ${new Date(group.request.dueAt).toISOString().slice(0, 10)}.`, 200)
+  if (group.request?.status === 'pending') throw new AppError(`You already asked ${group.name}. They have until ${dueDay(group.request.dueAt)}.`, 200)
   const shopIds = await coveredShopIds(shop.id, shop.brandId)
   const upcoming = await upcomingCount(customerId, shopIds)
   if (upcoming) throw new AppError(`You have ${upcoming} upcoming booking${upcoming > 1 ? 's' : ''} at ${group.name}. Cancel ${upcoming > 1 ? 'them' : 'it'} first, then ask again.`, 200)
@@ -222,4 +238,4 @@ async function completeRequest(requestId, ownerUserId) {
   return result
 }
 
-module.exports = { getSharing, setSharing, fromOtherBranches, siblingBranches, myShops, askToDelete, ownerRequests, completeRequest, DUE_DAYS }
+module.exports = { getSharing, setSharing, fromOtherBranches, siblingBranches, myShops, askToDelete, ownerRequests, completeRequest, DUE_DAYS, dueDay, isRepeatClient }

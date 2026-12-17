@@ -22,7 +22,7 @@ exports.setSharing = async (req, res) => {
 /** POST /customer/privacy/delete-request { salonDetailId } */
 exports.askToDelete = async (req, res) => {
   const r = await privacy.askToDelete(req.user.id, Number(req.body?.salonDetailId))
-  return reply(res, '1', `Request sent. The shop has until ${new Date(r.dueAt).toISOString().slice(0, 10)} to delete your data.`, { id: r.id, dueAt: r.dueAt })
+  return reply(res, '1', `Request sent. The shop has until ${privacy.dueDay(r.dueAt)} to delete your data.`, { id: r.id, dueAt: r.dueAt })
 }
 
 // ---- Business app (/salon/v1), owner only ----

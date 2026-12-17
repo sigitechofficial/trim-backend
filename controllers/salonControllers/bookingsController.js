@@ -2913,16 +2913,8 @@ exports.addWalkinBooking = async (req, res, next) => {
     JSON.parse(JSON.stringify(policies)),
   )
 
-  const hasAppointments =
-    customerId && customerId > 0
-      ? await booking.count({
-        where: {
-          salonDetailId: SalonDetail.id,
-          customerId,
-          status: 'complete',
-        },
-      })
-      : 0
+  // Repeat across the business's branches when the client shares (owner decision 17 Dec).
+  const hasAppointments = (await require('../../helper/clientPrivacy').isRepeatClient(SalonDetail.id, customerId)) ? 1 : 0
 
   const newAppointment = await booking.create({
     startTime,

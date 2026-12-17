@@ -53,6 +53,8 @@ exports.list = async (req, res) => {
     entries: page.map((r) => ({
       id: Number(r.id),
       at: r.createdAt,
+      // UK shop time (the app shows this; 'at' stays for older apps).
+      atUk: require('luxon').DateTime.fromJSDate(new Date(r.createdAt)).setZone('Europe/London').toFormat("yyyy-MM-dd'T'HH:mm:ss"),
       salonId: r.salonDetailId,
       branch: nameOf.get(r.salonDetailId) || '',
       who: r.actorName || 'Someone',

@@ -3196,14 +3196,8 @@ exports.bookAppointment = async (req, res, next) => {
     )
   }
 
-  const hasAppointments = await booking.count({
-    where: {
-      salonDetailId: appointment.salonDetailId,
-      customerId,
-      status: 'complete',
-    },
-  })
-  if (hasAppointments && hasAppointments > 0)
+  // Repeat across the business's branches when the client shares (owner decision 17 Dec).
+  if (await require('../../helper/clientPrivacy').isRepeatClient(appointment.salonDetailId, customerId))
     appointment.customerStatus = 'repeat'
 
   appointment.customerId = customerId
