@@ -21,7 +21,10 @@ async function requiresApproval(salonDetailId, customerId) {
       status: { [Op.in]: ['book', 'pending', 'complete'] },
     },
   })
-  return knownClient === 0
+  if (knownClient > 0) return false
+  // Same rule as the "New client" label: a completed booking at another branch
+  // of the business counts when the client shares across branches.
+  return !(await require('./clientPrivacy').isRepeatClient(salonDetailId, customerId))
 }
 
 /** Appointment start as an absolute time (bookings store UK shop-local date + time). */
