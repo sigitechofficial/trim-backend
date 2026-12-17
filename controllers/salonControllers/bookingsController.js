@@ -483,6 +483,19 @@ exports.calendarAppointments = async (req, res, next) => {
     unAssignCondition.serviceId = { [Op.or]: req.body?.serviceList }
   }
 
+  // Staff with "Own" appointments access see only their own column and
+  // bookings (Multi-Branch p.14: barber — Own); unassigned bookings are not theirs.
+  const calActor = await resolveRequestActor(req)
+  if (calActor.shopId && !calActor.isOwner) {
+    const level = calActor.employeeId
+      ? await require('../../middlewares/shopRole').staffLevel(calActor.employeeId, calActor.shopId, 'appointments')
+      : 'none'
+    if (level !== 'high') {
+      employeCondition.id = calActor.employeeId || 0
+      unAssignCondition.id = 0
+    }
+  }
+
   const data = await employee.findAll({
     where: employeCondition,
     attributes: [

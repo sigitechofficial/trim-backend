@@ -34,7 +34,7 @@ const RULES = {
   coupons: {
     label: 'Coupons',
     hint: 'Adding, changing or deleting a coupon',
-    default: false,
+    default: true, // Multi-Branch p.20: coupons need approval by default
     routes: [
       ['POST', '/salon/v1', '/add-coupon'],
       ['PATCH', '/salon/v1', '/update-coupon/:couponId'],

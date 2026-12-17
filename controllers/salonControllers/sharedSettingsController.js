@@ -20,3 +20,12 @@ exports.set = async (req, res) => {
     : `${label} copied to ${out.copiedTo} other branch${out.copiedTo === 1 ? '' : 'es'}${out.state === 'locked' ? ' and locked' : ''}.`
   return reply(res, '1', message, out)
 }
+
+/** GET /salon/v1/shared-settings/locks — keys the owner locked (any team member may read). */
+exports.locks = async (req, res) => {
+  // Staff sessions carry the owner's id, so this is the business's own list.
+  const states = await shared.statesFor(req.user.id)
+  return reply(res, '1', 'Locked settings', {
+    locked: Object.keys(states).filter((k) => states[k] === 'locked'),
+  })
+}

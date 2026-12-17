@@ -512,6 +512,8 @@ const clientDataController = require('../../controllers/salonControllers/clientD
 // Step C: shared settings (owner).
 const sharedSettingsController = require('../../controllers/salonControllers/sharedSettingsController')
 router.get('/shared-settings', ownerOnly, catchAsync(sharedSettingsController.list))
+// Which settings are locked, so staff see the lock before trying to edit.
+router.get('/shared-settings/locks', catchAsync(sharedSettingsController.locks))
 router.put('/shared-settings/:key', ownerOnly, catchAsync(sharedSettingsController.set))
 router.post('/clients/export', catchAsync(clientDataController.exportList))
 // Step C: clients' requests to delete their data (owner only, checked in the controller).
