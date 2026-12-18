@@ -12,8 +12,8 @@ async function expireOverdueRequests(scope = {}, limit = 200) {
   const now = new Date()
   const overdue = await booking.findAll({
     where: { ...scope, status: 'requested', requestExpiresAt: { [Op.lte]: now } },
-    attributes: ['id', 'initialPaymentIntend', 'requestOutcome'],
-    include: [{ model: salonDetail, attributes: ['connectAccountId'] }],
+    attributes: ['id', 'salonDetailId', 'initialPaymentIntend', 'requestOutcome', 'stripeAccountId'],
+    include: [{ model: salonDetail, attributes: ['id', 'connectAccountId'] }],
     limit,
   })
 
@@ -35,7 +35,13 @@ async function expireOverdueRequests(scope = {}, limit = 200) {
       )
       if (!claimed) continue
       if (b.initialPaymentIntend) {
-        await Stripe.releaseHeldPayment(b.initialPaymentIntend, b.salonDetail?.connectAccountId)
+        // On the account the hold was made on (stays right after a switch of mode).
+        const stripeAccount = require('./stripeAccount')
+        await stripeAccount.releaseHold(b.initialPaymentIntend, await stripeAccount.bookingAccountId(b), {
+          bookingId: b.id,
+          salonDetailId: b.salonDetailId,
+          why: 'request expired',
+        })
       }
       await jobs.update({ status: 'cancel' }, { where: { bookingId: b.id } })
       socketForCalendar({ appointmentId: b.id, type: 'finish', status: 'cancel' })

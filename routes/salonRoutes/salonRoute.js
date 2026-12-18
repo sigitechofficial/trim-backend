@@ -471,6 +471,11 @@ router.get('/branches/summary', catchAsync(salonController.branchesSummary))
 // /branches, which is owner-only). ?from&to, &format=csv for a file.
 router.get('/brand-report', catchAsync(require('../../helper/brandReport').handler))
 router.get('/branches/day', catchAsync(salonController.branchesDay))
+// Owner only (/branches): one Stripe account for all branches ('shared') or one each ('own').
+router.get('/branches/stripe-mode', catchAsync(salonController.getStripeMode))
+router.put('/branches/stripe-mode', catchAsync(salonController.setStripeMode))
+// Owner only (/branches): every branch's wallet (closed, paused, blocked too) with totals; ?salonDetailId=
+router.get('/branches/wallet', catchAsync(salonController.branchesWallet))
 router.get('/branches', catchAsync(salonController.myBranches))
 // Owner or staff: the branches this login can open now (after a branch closed).
 router.get('/my-branches', catchAsync(salonController.myOpenBranches))

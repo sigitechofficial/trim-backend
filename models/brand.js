@@ -18,6 +18,9 @@ module.exports = (sequelize, DataTypes) => {
       planPrice: { type: DataTypes.DECIMAL(10, 2), allowNull: true },
       planCurrency: { type: DataTypes.STRING(8), allowNull: true },
       status: { type: DataTypes.BOOLEAN, allowNull: false, defaultValue: true },
+      // How the branches take card payments (owner's choice, helper/stripeAccount.js):
+      // 'shared' = every branch uses the main shop's Stripe account, 'own' = each its own.
+      stripeMode: { type: DataTypes.STRING(8), allowNull: false, defaultValue: 'shared' },
     },
     {},
   )

@@ -5,7 +5,8 @@
 // the limit the app shows the branch-plan paywall (code PLAN_LIMIT).
 // A new branch starts with the settings of a branch the owner picks (services,
 // categories, opening hours, policies, loyalty offer); staff, clients,
-// bookings and Stripe are not copied (each branch connects its own Stripe).
+// bookings and Stripe are not copied. A branch takes card payments on the main
+// shop's Stripe account or its own, as the owner chooses (helper/stripeAccount.js).
 const { Op } = require('sequelize')
 const db = require('../models')
 const AppError = require('../utils/appError')
@@ -123,6 +124,8 @@ async function addBranch(ownerUserId, body = {}) {
       { position: 'Owner', userId: ownerUserId, salonDetailId: branch.id, isOwner: true, role: 'owner', bookable: ownerBookable },
       { transaction },
     )
+    // The branch's own wallet (its takings are counted per branch).
+    await db.wallet.create({ salonDetailId: branch.id, accountConnected: false }, { transaction })
 
     // Settings from the chosen branch.
     const to = { salonDetailId: branch.id }
@@ -147,6 +150,13 @@ async function addBranch(ownerUserId, body = {}) {
   })
   // Step C: settings shared across all branches come from where they were set.
   await require('./sharedSettings').applyToNewBranch(ownerUserId, result.salonId)
+  // Card payments: on the main shop's account in shared mode (clients see the
+  // card option once that account is ready); cash only until set up in own mode.
+  try {
+    await require('./stripeAccount').refreshShopFlags([result.salonId])
+  } catch (err) {
+    console.error(`[branches] card flag of new branch ${result.salonId} failed:`, err.message)
+  }
   return result
 }
 

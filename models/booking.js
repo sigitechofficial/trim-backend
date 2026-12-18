@@ -286,6 +286,10 @@ module.exports = (sequelize, DataTypes) => {
     clientConfirmAt: { type: DataTypes.DATE, allowNull: true },
     barberRemindedAt: { type: DataTypes.DATE, allowNull: true },
     lateNoticeAt: { type: DataTypes.DATE, allowNull: true },
+    // The Stripe connected account the card payment was taken on (deposit,
+    // hold or saved card). Later refunds, captures and fees use this account.
+    // Null for older bookings: those used the branch's own account.
+    stripeAccountId: { type: DataTypes.STRING(64), allowNull: true },
   })
 
   booking.associate = (models) => {

@@ -645,9 +645,10 @@ async function declinePendingRequests(move, toSalon) {
     const { requestDeclined } = require('../controllers/eventDrivenCommunication/appointmentRequest')
     const pending = await booking.findAll({
       where: { salonDetailId: move.renterSalonId, status: 'requested', on: { [Op.gte]: move.moveDate } },
-      attributes: ['id', 'initialPaymentIntend'],
-      include: [{ model: salonDetail, attributes: ['connectAccountId'] }],
+      attributes: ['id', 'salonDetailId', 'initialPaymentIntend', 'stripeAccountId'],
+      include: [{ model: salonDetail, attributes: ['id', 'connectAccountId'] }],
     })
+    const stripeAccount = require('./stripeAccount')
     for (const b of pending) {
       const [claimed] = await booking.update(
         {
@@ -664,7 +665,11 @@ async function declinePendingRequests(move, toSalon) {
       )
       if (!claimed) continue
       if (b.initialPaymentIntend) {
-        await Stripe.releaseHeldPayment(b.initialPaymentIntend, b.salonDetail?.connectAccountId)
+        await stripeAccount.releaseHold(b.initialPaymentIntend, await stripeAccount.bookingAccountId(b), {
+          bookingId: b.id,
+          salonDetailId: b.salonDetailId,
+          why: 'barber moved',
+        })
       }
       await jobs.update({ status: 'cancel' }, { where: { bookingId: b.id } })
       socketForCalendar({ appointmentId: b.id, type: 'finish', status: 'cancel' })

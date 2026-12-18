@@ -322,6 +322,7 @@ async function createOneTapePayment(
     serviceAmountMinor,
     tipAmountMinor,
     expectedAmountMinor,
+    branchName,
   } = {},
 ) {
   const piAmountMinor =
@@ -354,6 +355,10 @@ async function createOneTapePayment(
 
   if (salonDetailId != null) {
     metadata.salonDetailId = String(salonDetailId);
+  }
+
+  if (branchName) {
+    metadata.branchName = String(branchName).slice(0, 100);
   }
 
   if (serviceAmountMinor != null) {
@@ -871,6 +876,10 @@ async function capturePayment(
             shopId: booking.salonDetailId,
             customerId: booking.customerId,
             payment_Type: "no-show",
+            // Branches sharing one Stripe account are told apart by name.
+            ...(booking?.salonDetail?.salonName || booking?.salonName
+              ? { branchName: String(booking?.salonDetail?.salonName || booking?.salonName).slice(0, 100) }
+              : {}),
           },
         },
         stripeOptions // ✅ run on behalf of connected account
@@ -1284,9 +1293,35 @@ async function releaseHeldPayment(paymentIntentId, connectAccountId) {
     }
     return stripe.paymentIntents.cancel(paymentIntentId, {}, options);
   } catch (error) {
-    console.error('releaseHeldPayment error:', error.message);
+    console.error(
+      `releaseHeldPayment error: intent=${paymentIntentId} account=${connectAccountId || 'platform'} code=${error?.code || '-'}:`,
+      error.message,
+    );
     return null;
   }
+}
+
+/**
+ * Which of the given connected accounts holds this PaymentIntent (a branch's
+ * payment can be on its own account or the main shop's). Returns
+ * { intent, accountId } or null when none has it. Never throws.
+ */
+async function findPaymentIntentOnAccounts(paymentIntentId, accountIds = []) {
+  if (!paymentIntentId) return null;
+  for (const accountId of [...new Set((accountIds || []).filter(Boolean))]) {
+    try {
+      const intent = await stripe.paymentIntents.retrieve(paymentIntentId, {}, { stripeAccount: accountId });
+      if (intent?.id) return { intent, accountId };
+    } catch (error) {
+      if (error?.code !== 'resource_missing') {
+        console.error(
+          `findPaymentIntentOnAccounts: intent=${paymentIntentId} account=${accountId} code=${error?.code || '-'}:`,
+          error.message,
+        );
+      }
+    }
+  }
+  return null;
 }
 
 async function refundFullPayment(paymentIntentId, connectAccountId = null, metadata = null) {
@@ -1761,16 +1796,21 @@ async function checkStripeAccountStatus(connectAccountId) {
 /*
  * Update Booking Description and Metadata
 */
-async function updatePaymentIntentDescription(paymentIntentId, booking, connectAccountId, customerEmail = null) {
+async function updatePaymentIntentDescription(paymentIntentId, booking, connectAccountId, customerEmail = null, { branchName = null } = {}) {
   try {
     const updateData = {
-      description: `Payment for Booking BK-${booking.id}`,
+      description: `Payment for Booking BK-${booking.id}${branchName ? ` (${String(branchName).slice(0, 100)})` : ''}`,
       metadata: {
         bookingId: booking.id?.toString() || '',
         customerId: booking.customerId?.toString() || '',
         salonDetailId: booking.salonDetailId?.toString() || '',
       }
     };
+
+    // Branches sharing one Stripe account are told apart by name.
+    if (branchName) {
+      updateData.metadata.branchName = String(branchName).slice(0, 100);
+    }
 
     // Add customer email to metadata if provided
     if (customerEmail) {
@@ -1958,8 +1998,12 @@ async function ensureTerminalLocation(connectAccountId, salon) {
     throw new AppError('Salon record is required', 200);
   }
 
+  // A location belongs to the account it was made on. Older rows don't say,
+  // and were made on the shop's own account. Made on another account (the
+  // owner switched how branches take payments): make one on this account.
   const existingLocationId = `${salon.terminalLocationId || ''}`.trim();
-  if (existingLocationId) {
+  const locationAccountId = salon.terminalLocationAccountId || salon.connectAccountId || null;
+  if (existingLocationId && locationAccountId === connectAccountId) {
     return existingLocationId;
   }
 
@@ -2003,7 +2047,7 @@ async function ensureTerminalLocation(connectAccountId, salon) {
       { stripeAccount: connectAccountId },
     );
 
-    await salon.update({ terminalLocationId: location.id });
+    await salon.update({ terminalLocationId: location.id, terminalLocationAccountId: connectAccountId });
 
     return location.id;
   } catch (error) {
@@ -2085,6 +2129,7 @@ module.exports = {
   createDirectCharge,
   captureHeldPayment,
   releaseHeldPayment,
+  findPaymentIntentOnAccounts,
   getCustomer,
   getPlatformAccountId,
   getSubscriptionStatus,

@@ -25,6 +25,8 @@ const {
   rentCollection,
 } = require('../../models')
 const AppError = require('../../utils/appError')
+// A branch added before wallets came with branches gets one before a payout is counted.
+const { ensureShopWallet } = require('../../helper/stripeAccount')
 const {
   daysBetween,
   getPreviousDates,
@@ -410,6 +412,7 @@ exports.salaryEmployeePayout = async (req, res, next) => {
 
   await salaryPayout.bulkCreate(input)
 
+  await ensureShopWallet(salon?.salonDetailId)
   await wallet.increment(
     {
       salaryPayout: totalAmount,
@@ -595,6 +598,7 @@ exports.amountTransferCommission = async (req, res, next) => {
 
   await commissionPayout.create(req.body)
 
+  await ensureShopWallet(salon?.salonDetailId)
   await wallet.increment(
     {
       commissionPayout: req.body?.amount,
@@ -621,6 +625,7 @@ exports.amountTransferRentAChair = async (req, res, next) => {
 
   await rentChairPayout.create(req.body)
 
+  await ensureShopWallet(salon?.salonDetailId)
   await wallet.increment(
     {
       rentalPayout: req.body?.amount,
@@ -922,6 +927,7 @@ exports.collectRent = async (req, res, next) => {
     { where: { employeeId: req.params?.employee } },
   )
 
+  await ensureShopWallet(salon?.id)
   await wallet.increment(
     { accruedRent: req.body.amount },
     { where: { salonDetailId: salon?.id } },

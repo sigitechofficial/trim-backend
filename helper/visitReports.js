@@ -112,7 +112,9 @@ async function refundVisit(b, why) {
   const update = { status: 'cancel', tip: 0, total: paid, subTotal: appointment.total, initialPayment: paid }
   if (paid > 0 && appointment.stripeCardId && appointment.initialPaymentIntend) {
     const shop = await db.salonDetail.findByPk(appointment.salonDetailId, { attributes: ['connectAccountId', 'salonName'] })
-    const refund = await Stripe.refundFullPayment(appointment.initialPaymentIntend, shop?.connectAccountId || null, {
+    // On the account the booking was paid on (stays right after a switch of mode).
+    const paidOn = await require('./stripeAccount').bookingAccountId(appointment)
+    const refund = await Stripe.refundFullPayment(appointment.initialPaymentIntend, paidOn || null, {
       salonName: shop?.salonName || '',
       salonDetailId: String(appointment.salonDetailId),
       bookingId: String(appointment.id),

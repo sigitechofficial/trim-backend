@@ -73,6 +73,12 @@ module.exports = (sequelize, DataTypes) => {
       type: DataTypes.STRING(),
       allowNull: true,
     },
+    // The Stripe account terminalLocationId was made on (a location belongs to
+    // one account; null = made on this shop's own connectAccountId).
+    terminalLocationAccountId: {
+      type: DataTypes.STRING(64),
+      allowNull: true,
+    },
     onlinePayments: {
       type: DataTypes.BOOLEAN,
       defaultValue: true,

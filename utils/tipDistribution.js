@@ -17,10 +17,16 @@ exports.distributeTip = (appointmentData, extraTip = 0, at = 'checkout') => {
     return false
   }
 
-  wallet.increment(
-    { tipAmount: appointmentTip },
-    { where: { salonDetailId: appointment.salonDetailId } },
-  )
+  // A branch with no wallet row yet gets one first, so the tip is counted.
+  require('../helper/stripeAccount')
+    .ensureShopWallet(appointment.salonDetailId)
+    .then(() =>
+      wallet.increment(
+        { tipAmount: appointmentTip },
+        { where: { salonDetailId: appointment.salonDetailId } },
+      ),
+    )
+    .catch((err) => console.error(`[tips] wallet tip for shop ${appointment.salonDetailId} failed:`, err.message))
   // If there's no tip, set all completed jobs' tips to "0.00"
   if (appointmentTip < 1) {
     return appointment.jobs

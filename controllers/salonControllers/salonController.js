@@ -51,6 +51,7 @@ const appError = require('../../utils/appError')
 const factory = require('../handlerFactory')
 const Convert = require('../../utils/dateManipulation')
 const Stripe = require('../stripe')
+const stripeAccount = require('../../helper/stripeAccount')
 const {
   STRIPE_STATUS,
   buildStripeStatusPayload,
@@ -474,8 +475,10 @@ exports.choosePlan = async (req, res, next) => {
       console.log('  ✅ Stripe subscription found')
       console.log('  Status:', stripeSubscription.status)
 
-      // Create connect account if needed (Stripe only)
-      if (!salonData.connectAccountId) {
+      // Create connect account if needed (Stripe only). A branch that uses the
+      // main shop's account (shared mode) gets none of its own.
+      const planAccount = await stripeAccount.accountContext(salonData.id)
+      if (!salonData.connectAccountId && !planAccount?.usesMain) {
         console.log('  Creating Stripe Connect account...')
         connectAccount = await Stripe.createConnectAccount(salonData.user.email)
         salonData.connectAccountId = connectAccount?.accountId
@@ -642,6 +645,18 @@ exports.createOnboardingLink = async (req, res, next) => {
     where: { id: await actingSalonId(req) },
     include: [{ model: user, attributes: ['stripeCustomerId', 'email'] }],
   })
+  // A branch that uses the main shop's account (shared mode): that account's
+  // link, never a new Stripe account for the branch.
+  const linkAccount = await stripeAccount.accountContext(salonData.id)
+  if (linkAccount?.usesMain) {
+    if (!linkAccount.accountId) {
+      return res.json(
+        returnFunction('0', `Your branches use the main shop's Stripe account. Please set up Stripe at ${linkAccount.main.salonName} first.`, {}, ''),
+      )
+    }
+    const onboardingLink = await Stripe.createStripeAccountLink(linkAccount.accountId)
+    return res.json(returnFunction('1', ' Stripe Onboarding Link', { onboardingLink }, ''))
+  }
   let account = salonData.connectAccountId
   if (!salonData.connectAccountId) {
     const connectAccount = await Stripe.createConnectAccount(salonData.user.email)
@@ -678,8 +693,11 @@ exports.accountAdded = async (req, res, next) => {
 
   let msg = 'Information Incomplete account not added.'
   let status = '2'
-  const isConnectAccountComplete = salonData?.connectAccountId
-    ? await Stripe.isConnectAccountComplete(salonData?.connectAccountId)
+  // The account this branch uses (shared mode: the main shop's).
+  const addedAccount = salonData ? await stripeAccount.accountContext(salonData.id) : null
+  const addedAccountId = addedAccount?.brand ? addedAccount.accountId : salonData?.connectAccountId
+  const isConnectAccountComplete = addedAccountId
+    ? await Stripe.isConnectAccountComplete(addedAccountId)
     : false
 
   console.log(
@@ -695,6 +713,8 @@ exports.accountAdded = async (req, res, next) => {
     if (!walletRecord.accountConnected) {
       await walletRecord.update({ accountConnected: true });
     }
+    // Every branch taking card payments on this account.
+    if (addedAccount?.brand) await stripeAccount.syncWalletFlagsForAccount(addedAccountId, true)
 
     await salonProfiles.update(
       {
@@ -1109,6 +1129,22 @@ exports.salonProfile = async (req, res, next) => {
   //         ? ''
   //         : Convert.convertTo12HourFormat(timeSlot.closingTime)
   // })
+
+  // Bug 4: a branch of a brand shows the account it uses (shared mode: the
+  // main shop's; that dashboard is the owner's only). Single shops: as before.
+  const profileAccount = await stripeAccount.accountContext(salonData.id)
+  if (profileAccount?.brand) {
+    const view = await stripeAccount.stripeViewFor(salonData.id)
+    const actor = await resolveRequestActor(req)
+    const stripeDashboardlink = await stripeAccount.dashboardLinkFor(view?.ctx, actor.isOwner)
+    return res.json(
+      returnFunction('1', 'Shop profile', {
+        salonData,
+        ...(stripeDashboardlink ? { stripeDashboardlink } : {}),
+        stripeStatus: view?.stripeStatus,
+      }, ''),
+    )
+  }
 
   console.log('Trying to create Stripe login link for accountId:', salonData?.connectAccountId)
 
@@ -3401,13 +3437,8 @@ exports.saleDetails = async (req, res, next) => {
 
   const employees = await Promise.all(promises);
 
-  // ✅ Fetch connectAccountId from salonDetail
-  const salon = await salonDetail.findOne({
-    where: { id: bookingData.salonDetailId },
-    attributes: ['connectAccountId'],
-  });
-
-  const connectAccountId = salon?.connectAccountId;
+  // The card is on the account the booking was paid on.
+  const connectAccountId = await stripeAccount.bookingAccountId(bookingData);
 
   let cardLast4digits;
   if (bookingData.stripeCardId) {
@@ -3469,8 +3500,11 @@ exports.salonWallet = async (req, res, next) => {
     where: {
       id: await actingSalonId(req),
     },
-    attributes: ['id', 'vatType'],
+    attributes: ['id', 'vatType', 'brandId'],
   })
+
+  // A branch added before wallets came with branches gets one now.
+  if (salonData?.brandId) await stripeAccount.ensureShopWallet(salonData.id)
 
   const result = await wallet.findOne({
     where: {
@@ -5171,7 +5205,10 @@ exports.createConnectionToken = async (req, res, next) => {
     );
   }
 
-  if (!salonData.connectAccountId) {
+  // The account this branch takes payments on (shared mode: the main shop's).
+  const tapCards = await stripeAccount.cardsFor(salonData.id)
+  const tapAccountId = tapCards.ctx?.brand ? tapCards.accountId : salonData.connectAccountId
+  if (!tapAccountId || !tapCards.ok) {
     return res.json(
       returnFunction(
         '0',
@@ -5218,7 +5255,7 @@ exports.createConnectionToken = async (req, res, next) => {
   const expectedAmountMinor = serviceAmountMinor + tipAmountMinor;
 
   const terminalLocationId = await Stripe.ensureTerminalLocation(
-    salonData.connectAccountId,
+    tapAccountId,
     salonData,
   );
 
@@ -5234,19 +5271,21 @@ exports.createConnectionToken = async (req, res, next) => {
   }
 
   const connectionToken = await Stripe.createConnectionToken(
-    salonData.connectAccountId,
+    tapAccountId,
     terminalLocationId,
   );
 
   const directCharge = await Stripe.createOneTapePayment(
     chargeAmount,
-    salonData.connectAccountId,
+    tapAccountId,
     {
       bookingId,
       salonDetailId: salonData.id,
       serviceAmountMinor,
       tipAmountMinor,
       expectedAmountMinor,
+      // Branches sharing one Stripe account are told apart by name.
+      branchName: tapCards.ctx?.brand ? salonData.salonName : undefined,
     },
   );
 
@@ -5256,7 +5295,7 @@ exports.createConnectionToken = async (req, res, next) => {
       clientSecret: directCharge.client_secret,
       paymentIntentId: directCharge.id,
       customerId: null,
-      connectAccountId: salonData.connectAccountId,
+      connectAccountId: tapAccountId,
       terminalLocationId,
       serviceAmount,
       tipAmount,
@@ -5284,6 +5323,24 @@ exports.addBranch = async (req, res) => {
     throw err
   }
 }
+
+// Owner only (under /branches): one Stripe account for all branches or one each.
+exports.getStripeMode = async (req, res) =>
+  res.json(returnFunction('1', 'Stripe accounts', await stripeAccount.stripeModeView(req.user.id), ''))
+
+exports.setStripeMode = async (req, res) =>
+  res.json(returnFunction('1', 'Stripe accounts', await stripeAccount.setStripeMode(req.user.id, req.body?.mode), ''))
+
+// Owner only (under /branches): every branch's wallet with totals; ?salonDetailId= one branch.
+exports.branchesWallet = async (req, res) =>
+  res.json(
+    returnFunction(
+      '1',
+      'Branch wallets',
+      { currencyUnit: CURRENCY_UNIT, ...(await stripeAccount.combinedWallet(req.user.id, { salonDetailId: req.query?.salonDetailId })) },
+      '',
+    ),
+  )
 
 // A branch closed or reopened: the owner's phones (every branch room) and that
 // branch's team get 'branches-changed', so an open app fetches its branch list

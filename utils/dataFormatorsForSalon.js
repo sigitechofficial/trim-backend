@@ -48,8 +48,12 @@ exports.formatedBookingsDetail = async (appointment) => {
   try {
     let cardDetails
     if (appointment.paymentMethod == 'card') {
+      // The card is on the connected account the booking was paid on.
       cardDetails = appointment?.stripeCardId
-        ? await retrievePaymentMethod(appointment.stripeCardId)
+        ? await retrievePaymentMethod(
+            appointment.stripeCardId,
+            await require('../helper/stripeAccount').bookingAccountId(appointment),
+          )
         : {}
     }
     let customerStatus = 'active'

@@ -56,6 +56,7 @@ const Stripe = require('../stripe')
 const loyalty = require('../../helper/loyalty')
 const { activeSalonWhere, activeSalonCaseSql, bookableNowWhere, quoteDate } = require('../../helper/salonSubscriptionRule')
 const renterMove = require('../../helper/renterMove')
+const stripeAccount = require('../../helper/stripeAccount')
 const chairMarket = require('../../helper/chairMarket')
 const mobileBarber = require('../../helper/mobileBarber')
 const { barberClash } = require('../../helper/bookingClash')
@@ -2799,8 +2800,9 @@ exports.respondToTimeProposal = async (req, res, next) => {
       'proposalCount',
       'on',
       'startTime',
+      'stripeAccountId',
     ],
-    include: [{ model: salonDetail, attributes: ['connectAccountId'] }],
+    include: [{ model: salonDetail, attributes: ['id', 'connectAccountId'] }],
   })
   if (!appointment) throw new AppError('Booking not found', 200)
   if (appointment.status !== 'requested' || appointment.requestOutcome !== 'proposed') {
@@ -2809,7 +2811,8 @@ exports.respondToTimeProposal = async (req, res, next) => {
   if (appointment.requestExpiresAt && new Date(appointment.requestExpiresAt) <= new Date()) {
     throw new AppError('This suggested time has expired.', 200)
   }
-  const connectAccountId = appointment.salonDetail?.connectAccountId
+  // The account the hold was made on (stays right after a switch of mode).
+  const connectAccountId = await stripeAccount.bookingAccountId(appointment)
 
   if (accept) {
     const unassigned = await jobs.count({ where: { bookingId: appointment.id, status: 'pending' } })
@@ -2881,7 +2884,11 @@ exports.respondToTimeProposal = async (req, res, next) => {
   )
   if (!claimed) throw new AppError('This suggestion is no longer open.', 200)
   if (appointment.initialPaymentIntend) {
-    await Stripe.releaseHeldPayment(appointment.initialPaymentIntend, connectAccountId)
+    await stripeAccount.releaseHold(appointment.initialPaymentIntend, connectAccountId, {
+      bookingId: appointment.id,
+      salonDetailId: appointment.salonDetailId,
+      why: 'client declined suggested time',
+    })
   }
   await jobs.update({ status: 'cancel' }, { where: { bookingId: appointment.id } })
   socketForCalendar({ appointmentId: appointment.id, type: 'finish', status: 'cancel' })
@@ -2918,6 +2925,7 @@ exports.cancelAppointment = async (req, res, next) => {
       'travelFee',
       'onTheWayAt',
       'arrivedAt',
+      'stripeAccountId',
     ],
     include: [
       {
@@ -2982,6 +2990,8 @@ exports.cancelAppointment = async (req, res, next) => {
   const finePercentage = req.body?.cancellationPercentage ?? 0
 
   const appointment = bookingData
+  // The account this booking's card money is on (stays right after a switch of mode).
+  const bookingAccount = await stripeAccount.bookingAccountId(appointment)
 
   if (
     appointment.status === 'complete' ||
@@ -2997,10 +3007,11 @@ exports.cancelAppointment = async (req, res, next) => {
   // A request the shop has not accepted yet: free to withdraw, release any held deposit.
   if (appointment.status === 'requested') {
     if (appointment.initialPaymentIntend) {
-      await Stripe.releaseHeldPayment(
-        appointment.initialPaymentIntend,
-        appointment.salonDetail?.connectAccountId,
-      )
+      await stripeAccount.releaseHold(appointment.initialPaymentIntend, bookingAccount, {
+        bookingId: appointment.id,
+        salonDetailId: appointment.salonDetailId,
+        why: 'client withdrew request',
+      })
     }
     await booking.update(
       {
@@ -3062,7 +3073,7 @@ exports.cancelAppointment = async (req, res, next) => {
         const refund = await Stripe.refundPartialPayment(
           appointment.initialPaymentIntend,
           refundAmount,
-          appointment.salonDetail?.connectAccountId,
+          bookingAccount,
         )
         if (refund?.id) {
           updatedBooking.refundAmount = refundAmount
@@ -3078,9 +3089,10 @@ exports.cancelAppointment = async (req, res, next) => {
       const customerOnConnect = await customerOnConnectAccount.findOne({
         where: {
           userId: appointment.customerId,
-          connectAccountId: appointment.salonDetail?.connectAccountId,
+          connectAccountId: bookingAccount,
         },
         attributes: ['customerId'],
+        order: [['updatedAt', 'DESC']],
       });
       
       if (!customerOnConnect) {
@@ -3094,7 +3106,7 @@ exports.cancelAppointment = async (req, res, next) => {
         fineAmount,
         customerOnConnect.customerId,
         appointment.stripeCardId,
-        appointment.salonDetail?.connectAccountId,
+        bookingAccount,
         bookingData,
       )
       if (fine?.id) {
@@ -3129,6 +3141,8 @@ exports.cancelAppointment = async (req, res, next) => {
 
   await booking.update(updatedBooking, { where: { id: bookingId } })
 
+  // A branch added before wallets came with branches gets one, so this counts.
+  await stripeAccount.ensureShopWallet(appointment.salonDetailId)
   await wallet.increment(
     { onlineAmount: updatedBooking.total },
     { where: { salonDetailId: appointment.salonDetailId } },
@@ -3176,20 +3190,30 @@ exports.bookAppointment = async (req, res, next) => {
   // appointment.initialPayment =
   //   parseFloat(appointment?.initialPayment) - parseFloat(appointment?.tip)
 
+  // The app's payment sheet may already hold the deposit (or have taken it):
+  // with no booking it is released. It is on the branch's account now, or the
+  // other account of its brand if the owner switched in between (an account
+  // the app sends back is used first, if it is one of them).
+  const sentAccount = typeof req.body.stripeAccountId === 'string' ? req.body.stripeAccountId : null
+  const releaseAppHold = async (why, first = null) => {
+    if (req.body.paymentMethod === 'card' && req.body.initialPaymentIntend) {
+      const accounts = await stripeAccount.candidateAccounts(appointment.salonDetailId, sentAccount)
+      await stripeAccount.releaseHold(req.body.initialPaymentIntend, first ? [first, ...accounts] : accounts, {
+        salonDetailId: appointment.salonDetailId,
+        why,
+      })
+    }
+  }
+  delete appointment.stripeAccountId // set here, never taken from the app
+
   // A closed, paused or blocked shop (old favourite, rebook or shared link).
   if (!(await require('../../helper/shopOpen').isShopOpen(appointment.salonDetailId))) {
-    if (req.body.paymentMethod === 'card' && req.body.initialPaymentIntend) {
-      const shop = await salonDetail.findByPk(appointment.salonDetailId, { attributes: ['connectAccountId'] })
-      await Stripe.releaseHeldPayment(req.body.initialPaymentIntend, shop?.connectAccountId)
-    }
+    await releaseAppHold('shop closed')
     throw new AppError(require('../../helper/shopOpen').CLOSED_MESSAGE, 200)
   }
   if (!(await renterMove.takingBookings(appointment.salonDetailId))) {
     // The app's payment sheet may already hold the deposit; no booking, no charge.
-    if (req.body.paymentMethod === 'card' && req.body.initialPaymentIntend) {
-      const shop = await salonDetail.findByPk(appointment.salonDetailId, { attributes: ['connectAccountId'] })
-      await Stripe.releaseHeldPayment(req.body.initialPaymentIntend, shop?.connectAccountId)
-    }
+    await releaseAppHold('barber not taking bookings')
     throw new AppError(
       'This barber isn\'t taking new bookings until they join a new shop.',
       200,
@@ -3203,11 +3227,21 @@ exports.bookAppointment = async (req, res, next) => {
   appointment.customerId = customerId
   appointment.initialPaymentIntend = req.body.initialPaymentIntend
   if (req.body.paymentMethod === 'card') {
-    if (!req.body.stripeCardId)
+    if (!req.body.stripeCardId) {
+      await releaseAppHold('no card')
       throw new AppError(
         'Card not attached! Please attach card to proceed',
         200,
       )
+    }
+    // A branch whose Stripe isn't set up (own mode) takes cash only.
+    const cards = await stripeAccount.cardsFor(appointment.salonDetailId)
+    if (!cards.ok) {
+      await releaseAppHold('card payments not set up')
+      throw new AppError(stripeAccount.CLIENT_NOT_SET_UP, 200)
+    }
+    // The account this booking's card payments are on (see helper/stripeAccount.js).
+    appointment.stripeAccountId = cards.accountId || null
     appointment.stripeCardId = req?.body?.stripeCardId
     const client = await user.findByPk(customerId, {
       attributes: ['stripeCustomerId'],
@@ -3244,12 +3278,7 @@ exports.bookAppointment = async (req, res, next) => {
     }
     if (problem) {
       // The app's payment sheet may already hold the deposit; no booking, no charge.
-      if (req.body.paymentMethod === 'card' && req.body.initialPaymentIntend) {
-        const shop = await salonDetail.findByPk(appointment.salonDetailId, {
-          attributes: ['connectAccountId'],
-        })
-        await Stripe.releaseHeldPayment(req.body.initialPaymentIntend, shop?.connectAccountId)
-      }
+      await releaseAppHold('loyalty changed')
       throw new AppError(problem, 200)
     }
     appointment.loyaltyDiscount = quoted.loyaltyDiscount
@@ -3264,12 +3293,7 @@ exports.bookAppointment = async (req, res, next) => {
   delete appointment.travelMiles
   delete appointment.visitAddressId
   // Releases the deposit the app's payment sheet may already hold; no booking, no charge.
-  const releaseHold = async () => {
-    if (req.body.paymentMethod === 'card' && req.body.initialPaymentIntend) {
-      const shop = await salonDetail.findByPk(appointment.salonDetailId, { attributes: ['connectAccountId'] })
-      await Stripe.releaseHeldPayment(req.body.initialPaymentIntend, shop?.connectAccountId)
-    }
-  }
+  const releaseHold = () => releaseAppHold('home visit refused')
   if (!req.body.mobileVisit) {
     // A mobile-only business has no shop to visit (older apps can't ask for a home visit).
     const shop = await salonDetail.findByPk(appointment.salonDetailId, { attributes: ['workMode', 'addressPrivate'] })
@@ -3331,10 +3355,7 @@ exports.bookAppointment = async (req, res, next) => {
     // Step C: not on a day outside this team member's access to the branch.
     const outside = await periodRefusalFor(req.body.employeeId, appointment.on)
     if (outside) {
-      if (req.body.paymentMethod === 'card' && req.body.initialPaymentIntend) {
-        const shop = await salonDetail.findByPk(appointment.salonDetailId, { attributes: ['connectAccountId'] })
-        await Stripe.releaseHeldPayment(req.body.initialPaymentIntend, shop?.connectAccountId)
-      }
+      await releaseAppHold('outside access period')
       throw new AppError(outside, 200)
     }
     const clash = await barberClash({
@@ -3344,10 +3365,7 @@ exports.bookAppointment = async (req, res, next) => {
       endTime: appointment.endTime,
     })
     if (clash) {
-      if (req.body.paymentMethod === 'card' && req.body.initialPaymentIntend) {
-        const shop = await salonDetail.findByPk(appointment.salonDetailId, { attributes: ['connectAccountId'] })
-        await Stripe.releaseHeldPayment(req.body.initialPaymentIntend, shop?.connectAccountId)
-      }
+      await releaseAppHold('barber clash')
       throw new AppError('Sorry, this time was just booked. Please choose another time.', 200)
     }
   }
@@ -3430,19 +3448,35 @@ exports.bookAppointment = async (req, res, next) => {
     appointment.status = 'requested'
     appointment.requestExpiresAt = requestExpiresAt(appointment.on, appointment.startTime)
   }
-  const book = await booking.create(appointment)
-  if (!book)
+  let book
+  try {
+    book = await booking.create(appointment)
+  } catch (err) {
+    // No booking, no charge.
+    await releaseAppHold(`booking not saved: ${err.message}`)
+    throw err
+  }
+  if (!book) {
+    await releaseAppHold('booking not saved')
     throw new AppError('Something went wrong appointment not booked', 200)
+  }
 
   // Charge upfront amount if payment intent is provided and payment method is card
+  // The account the deposit was found on (for the release if this fails).
+  let paidOnAccount = null
   if (req.body.paymentMethod === 'card' && req.body.initialPaymentIntend && appointment.initialPayment > 0) {
     try {
-      // Get salon's connected account
-      const salon = await salonDetail.findByPk(appointment.salonDetailId, {
-        attributes: ['connectAccountId']
-      });
+      // The branch's account now (shared: the main shop's). If the owner
+      // switched between the payment sheet and this call, the deposit is on
+      // the brand's other account: find it there and keep that account.
+      const accounts = await stripeAccount.candidateAccounts(appointment.salonDetailId, sentAccount)
+      const located = accounts.length > 1
+        ? await Stripe.findPaymentIntentOnAccounts(req.body.initialPaymentIntend, accounts)
+        : null
+      const salon = { connectAccountId: located?.accountId || accounts[0] || null }
+      paidOnAccount = salon.connectAccountId
 
-      if (!salon || !salon.connectAccountId) {
+      if (!salon.connectAccountId) {
         await booking.destroy({ where: { id: book.id } });
         throw new AppError('Shop connected account not found', 200);
       }
@@ -3513,6 +3547,7 @@ exports.bookAppointment = async (req, res, next) => {
       await book.update({
         actualCapturedAmount: actualUpfrontAmount,
         initialPaymentIntend: confirmedPayment.id,
+        stripeAccountId: salon.connectAccountId,
       });
 
       console.log(`✅ Upfront payment charged: £${actualUpfrontAmount} (Total charged: £${chargedAmount}, Tip: £${tipAmount})`);
@@ -3523,13 +3558,7 @@ exports.bookAppointment = async (req, res, next) => {
       // The app's payment sheet confirms the payment before this request, so it
       // may already be charged or held. No booking means no charge: release it
       // (cancels a hold, refunds a captured payment).
-      const failedShop = await salonDetail.findByPk(appointment.salonDetailId, {
-        attributes: ['connectAccountId'],
-      });
-      await Stripe.releaseHeldPayment(
-        req.body.initialPaymentIntend,
-        failedShop?.connectAccountId,
-      );
+      await releaseAppHold(`payment failed: ${error.message}`, paidOnAccount)
       console.error('❌ Payment charge failed, booking rolled back and payment released:', error.message);
       throw new AppError(`Payment failed: ${error.message}`, 200);
     }
@@ -3555,6 +3584,8 @@ exports.bookAppointment = async (req, res, next) => {
 
   if (!jobsData || jobsData.length < 1) {
     await booking.destroy({ where: { id: book.id } })
+    // No booking, no charge.
+    await releaseAppHold('jobs not saved', book.stripeAccountId)
     throw new AppError('Something went wrong appointment not booked.', 200)
   }
 
@@ -3571,23 +3602,22 @@ exports.bookAppointment = async (req, res, next) => {
     }
   }
 
-  const salon = await salonDetail.findByPk(book.salonDetailId, {
-    attributes: ['connectAccountId']
-  });
-
   if(book.initialPaymentIntend){
     // Fetch customer email for metadata
     const customer = await user.findByPk(customerId, {
       attributes: ['email']
     });
     const customerEmail = customer?.email || '';
-    
+    // Branches sharing one Stripe account are told apart by the branch name.
+    const shop = await salonDetail.findByPk(book.salonDetailId, { attributes: ['salonName', 'brandId'] })
+
     Stripe.updatePaymentIntentDescription(
       book.initialPaymentIntend, 
       book, 
-      salon.connectAccountId,
-      customerEmail
-    )
+      await stripeAccount.bookingAccountId(book),
+      customerEmail,
+      { branchName: shop?.brandId ? shop.salonName : null },
+    ).catch((err) => console.error(`[booking ${book.id}] payment description not saved:`, err.message))
   }
 
   socketForCalendar({ appointmentId: book?.id, type: 'new' })
@@ -3649,15 +3679,27 @@ exports.captureUpFrontPaymentInfo = async (req, res, next) => {
     : 0
   const advanceAmount = upFrontAmount + tip 
   const actualCapturedAmount = upFrontAmount
-  const account = await salonDetail.findOne({
-    where: { id: req.body.salonId },
-    attributes: ['connectAccountId'],
-  })
+  // The branch's account (shared mode: the main shop's). A branch whose
+  // Stripe isn't set up takes cash only.
+  const cards = await stripeAccount.cardsFor(req.body.salonId)
+  if (!cards.ok) throw new AppError(stripeAccount.CLIENT_NOT_SET_UP, 200)
+  const account = cards.ctx?.brand
+    ? { connectAccountId: cards.accountId }
+    : await salonDetail.findOne({
+        where: { id: req.body.salonId },
+        attributes: ['connectAccountId'],
+      })
   
   console.log("account.connectAccountId===========<><><><>>>><<<<<<<<<<<<<<>>>>>>>>>><<<<<<<<<<",account.connectAccountId)
   let stripeCustomerId=req.body.stripeCustomerId;
   let confirmCustomerId=await Stripe.getCustomer(stripeCustomerId,account.connectAccountId)
         console.log("confirmCustomerId------<><><><><><><><>",confirmCustomerId)
+  // A branch's account can change (owner's choice): the app may still hold the
+  // client's customer from the other account; use their customer on this one.
+  if (!confirmCustomerId && cards.ctx?.brand) {
+    const onAccount = await stripeAccount.customerOnAccount(customerId, account.connectAccountId)
+    if (onAccount) confirmCustomerId = await Stripe.getCustomer(onAccount, account.connectAccountId)
+  }
 
   if(!confirmCustomerId){
       throw new AppError("User Not Exists on Stripe Connect Account")
@@ -4121,11 +4163,15 @@ exports.fetchAppointmentsDetails = async (req, res, next) => {
 
   // Fetch card details if payment method is card
   let cardDetails = null
-  if (output.paymentMethod === 'card' && output.stripeCardId && output.salonDetail?.connectAccountId) {
+  // The card is on the account the booking was paid on.
+  const cardAccount = output.paymentMethod === 'card' && output.stripeCardId
+    ? await stripeAccount.bookingAccountId({ id: output.id, salonDetailId: output.salonDetail?.id, salonDetail: output.salonDetail })
+    : null
+  if (output.paymentMethod === 'card' && output.stripeCardId && cardAccount) {
     try {
       const cardInfo = await Stripe.retrievePaymentMethod(
         output.stripeCardId,
-        output.salonDetail.connectAccountId
+        cardAccount
       )
       if (cardInfo && cardInfo.last4) {
         cardDetails = {
@@ -6414,6 +6460,16 @@ exports.initStripeCustomeronConnectAccount = async (req, res, next) => {
       });
     }
 
+    // The branch's account (shared mode: the main shop's). A branch whose
+    // Stripe isn't set up takes cash only.
+    const cards = await stripeAccount.cardsFor(account.id);
+    if (cards.ctx?.brand) {
+      if (!cards.ok) {
+        return res.status(200).json({ status: '0', message: stripeAccount.CLIENT_NOT_SET_UP });
+      }
+      account.connectAccountId = cards.accountId;
+    }
+
     if (!account.connectAccountId) {
       return res.status(200).json({
         status: '0',
@@ -6556,6 +6612,14 @@ exports.createSetupIntent = async (req, res, next) => {
       throw new AppError('Shop not found', 200);
     }
 
+    // The branch's account (shared mode: the main shop's). A branch whose
+    // Stripe isn't set up takes cash only.
+    const cards = await stripeAccount.cardsFor(account.id);
+    if (cards.ctx?.brand) {
+      if (!cards.ok) throw new AppError(stripeAccount.CLIENT_NOT_SET_UP, 200);
+      account.connectAccountId = cards.accountId;
+    }
+
     if (!account.connectAccountId) {
       throw new AppError('Shop has not completed Stripe onboarding', 200);
     }
@@ -6666,15 +6730,27 @@ exports.captureUpFrontPaymentInfoWithSetupIntent = async (req, res, next) => {
     : 0
   const advanceAmount = upFrontAmount + tip 
   const actualCapturedAmount = upFrontAmount
-  const account = await salonDetail.findOne({
-    where: { id: req.body.salonId },
-    attributes: ['connectAccountId'],
-  })
+  // The branch's account (shared mode: the main shop's). A branch whose
+  // Stripe isn't set up takes cash only.
+  const cards = await stripeAccount.cardsFor(req.body.salonId)
+  if (!cards.ok) throw new AppError(stripeAccount.CLIENT_NOT_SET_UP, 200)
+  const account = cards.ctx?.brand
+    ? { connectAccountId: cards.accountId }
+    : await salonDetail.findOne({
+        where: { id: req.body.salonId },
+        attributes: ['connectAccountId'],
+      })
   
   console.log("account.connectAccountId===========<><><><>>>><<<<<<<<<<<<<<>>>>>>>>>><<<<<<<<<<",account.connectAccountId)
   let stripeCustomerId=req.body.stripeCustomerId;
   let confirmCustomerId=await Stripe.getCustomer(stripeCustomerId,account.connectAccountId)
         console.log("confirmCustomerId------<><><><><><><><>",confirmCustomerId)
+  // A branch's account can change (owner's choice): the app may still hold the
+  // client's customer from the other account; use their customer on this one.
+  if (!confirmCustomerId && cards.ctx?.brand) {
+    const onAccount = await stripeAccount.customerOnAccount(customerId, account.connectAccountId)
+    if (onAccount) confirmCustomerId = await Stripe.getCustomer(onAccount, account.connectAccountId)
+  }
 
   if(!confirmCustomerId){
       throw new AppError("User Not Exists on Stripe Connect Account")

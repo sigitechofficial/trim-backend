@@ -37,6 +37,7 @@ const {
   allergies,
 } = require('../../models')
 const Stripe = require('../stripe')
+const stripeAccount = require('../../helper/stripeAccount')
 const appError = require('../../utils/appError')
 const Slot = require('../../utils/timeSlots')
 const dateManipulation = require('../../utils/dateManipulation')
@@ -1034,7 +1035,8 @@ exports.bookingDetails = async (req, res, next) => {
     try {
       cardDetails = await Stripe.retrievePaymentMethod(
         bookingData.stripeCardId,
-        salon?.connectAccountId // ✅ send connectAccountId to Stripe call
+        // The card is on the account the booking was paid on.
+        await stripeAccount.bookingAccountId(bookingData)
       );
     } catch (error) {
       console.warn(`Stripe retrievePaymentMethod failed: ${error.message}`);
@@ -1347,7 +1349,7 @@ exports.acceptBookingRequest = async (req, res, next) => {
     try {
       await Stripe.captureHeldPayment(
         request.initialPaymentIntend,
-        request.salonDetail?.connectAccountId,
+        await stripeAccount.bookingAccountId(request),
       )
     } catch (err) {
       await booking.update(
@@ -1750,10 +1752,11 @@ exports.declineBookingRequest = async (req, res, next) => {
   const reasonText = String(req.body?.reasonText ?? '').trim().slice(0, 255) || chosen?.reason || ''
 
   if (request.initialPaymentIntend) {
-    await Stripe.releaseHeldPayment(
-      request.initialPaymentIntend,
-      request.salonDetail?.connectAccountId,
-    )
+    await stripeAccount.releaseHold(request.initialPaymentIntend, await stripeAccount.bookingAccountId(request), {
+      bookingId: request.id,
+      salonDetailId: request.salonDetailId,
+      why: 'shop declined request',
+    })
   }
   await request.update({
     status: 'cancel',
@@ -1801,6 +1804,7 @@ exports.cancelBooking = async (req, res, next) => {
       'customerId',
       'clientFirstName',
       'clientLastName',
+      'stripeAccountId',
     ],
     include: [
       {
@@ -1838,7 +1842,8 @@ exports.cancelBooking = async (req, res, next) => {
     where: { id: appointment.salonDetailId },
     attributes: ['connectAccountId', 'salonName'],
   });
-  const connectAccountId = salon?.connectAccountId;
+  // The account this booking's card money is on (stays right after a switch of mode).
+  const connectAccountId = await stripeAccount.bookingAccountId(appointment);
 
   const updatedBooking = { tip: 0 };
 
@@ -1852,7 +1857,11 @@ exports.cancelBooking = async (req, res, next) => {
     }
     updatedBooking.respondedByName = actor.name || null
     if (appointment.initialPaymentIntend) {
-      await Stripe.releaseHeldPayment(appointment.initialPaymentIntend, connectAccountId);
+      await stripeAccount.releaseHold(appointment.initialPaymentIntend, connectAccountId, {
+        bookingId: appointment.id,
+        salonDetailId: appointment.salonDetailId,
+        why: 'shop cancelled request',
+      });
     }
     updatedBooking.requestOutcome = 'declined';
     updatedBooking.respondedAt = new Date();
@@ -3146,7 +3155,8 @@ exports.completeBookingAfterOnlinePayment = async ({
     return { alreadyCompleted: true };
   }
 
-  // Add service amount to onlineAmount
+  // Add service amount to onlineAmount (a branch with no wallet yet gets one)
+  await stripeAccount.ensureShopWallet(bookingData?.salonDetail?.id)
   await wallet.increment(
     { onlineAmount: salonEarning },
     { where: { salonDetailId: bookingData?.salonDetail?.id } }
@@ -3320,8 +3330,14 @@ exports.finalizeTapToPay = async (req, res, next) => {
     );
   }
 
+  // The Tap to Pay payment was made on the branch's account (shared mode: the
+  // main shop's). If the owner switched in between, it is on the other one.
+  const tapAccounts = await stripeAccount.candidateAccounts(bookingData.salonDetailId);
+  const tapFound = tapAccounts.length > 1
+    ? await Stripe.findPaymentIntentOnAccounts(paymentIntentId, tapAccounts)
+    : null;
   const connectAccountId =
-    bookingData.salonDetail?.connectAccountId || salon.connectAccountId;
+    tapFound?.accountId || tapAccounts[0] || bookingData.salonDetail?.connectAccountId || salon.connectAccountId;
 
   if (!connectAccountId) {
     console.error(
@@ -3540,6 +3556,7 @@ exports.checkOutBooking = async (req, res, next) => {
       'customerId',
       'clientFirstName',
       'clientLastName',
+      'stripeAccountId',
     ],
   });
 
@@ -3556,16 +3573,21 @@ exports.checkOutBooking = async (req, res, next) => {
     return res.json(returnFunction('2', statusMessages[bookingData.status], {}, ''));
   }
 
-  // ✅ Get Connect Account ID
-  const accountId = bookingData.salonDetail.connectAccountId;
+  // The client's saved card is on the account the booking was paid on (in
+  // shared mode, the main shop's, whichever branch the client first paid at).
+  const accountId = await stripeAccount.bookingAccountId(bookingData);
+  if (!accountId) {
+    return res.json(returnFunction('0', stripeAccount.SHOP_NOT_SET_UP, {}, ''));
+  }
 
-  // ✅ Lookup correct customer ID for this user + connect account
+  // ✅ Lookup correct customer ID for this user + connect account (a customer
+  // belongs to an account, not to a branch).
   const customerConnect = await customerOnConnectAccount.findOne({
     where: {
       userId: bookingData.user.id,
-      salonDetailId: bookingData.salonDetailId,
       connectAccountId: accountId,
     },
+    order: [['updatedAt', 'DESC']],
   });
 
   if (!customerConnect || !customerConnect.customerId) {
@@ -3695,6 +3717,7 @@ exports.checkoutCash = async (req, res, next) => {
   //Amount to be captured
   const amount = parseFloat(req.body.amount) + tip
 
+  await stripeAccount.ensureShopWallet(bookingData.salonDetailId)
   await wallet.increment(
     { cashAmount: salonEarning },
     { where: { salonDetailId: bookingData.salonDetailId } },
@@ -3804,6 +3827,7 @@ exports.checkOutMinimalPayment = async (req, res, next) => {
 
   try {
     // Update salon wallet (even if amount is 0, we still track it)
+    await stripeAccount.ensureShopWallet(bookingData.salonDetailId)
     await wallet.increment(
       { onlineAmount: salonEarning },
       { where: { salonDetailId: bookingData.salonDetailId } }
@@ -4751,12 +4775,15 @@ exports.markAppointmentAsNoShow = async (req, res, next) => {
       "isMobileVisit",
       "travelFee",
       "arrivedAt",
+      "stripeAccountId",
     ],
     include: [
       { model: user, attributes: ["id", "stripeCustomerId", "firstName", "lastName"] },
       { model: salonDetail, attributes: ["id", "connectAccountId", "salonName"] },
     ],
   });
+  // The account this booking's card money is on (stays right after a switch of mode).
+  const bookingAccount = appointment ? await stripeAccount.bookingAccountId(appointment) : null;
 
   if (!appointment) {
     throw new AppError("resource not found", 404);
@@ -4834,7 +4861,7 @@ exports.markAppointmentAsNoShow = async (req, res, next) => {
       const refund = await Stripe.refundPartialPayment(
         appointment.initialPaymentIntend,
         refundAmount,
-        appointment.salonDetail?.connectAccountId,
+        bookingAccount,
         metadata // 👈 pass metadata instead of appointment
       );
 
@@ -4864,11 +4891,16 @@ exports.markAppointmentAsNoShow = async (req, res, next) => {
         description: `No-Show: Penalty of $${(fineAmount / 100).toFixed(2)} for booking #${bookingId}`
       };
       
+      // The client's Stripe customer on that account (users.stripeCustomerId
+      // is only their newest one, possibly on another shop's account).
+      const penaltyCustomerId =
+        (await stripeAccount.customerOnAccount(appointment.customerId, bookingAccount)) ||
+        appointment.user?.stripeCustomerId;
       const fine = await Stripe.capturePayment(
         fineAmount,
-        appointment.user?.stripeCustomerId,
+        penaltyCustomerId,
         appointment.stripeCardId,
-        appointment.salonDetail?.connectAccountId,
+        bookingAccount,
         metadata, // 👈 pass metadata instead of appointment
         appointment.total,
         
@@ -4900,6 +4932,7 @@ exports.markAppointmentAsNoShow = async (req, res, next) => {
 
   await booking.update(updatedBooking, { where: { id: bookingId } });
 
+  await stripeAccount.ensureShopWallet(appointment.salonDetailId)
   await wallet.increment(
     { onlineAmount: updatedBooking.total },
     { where: { salonDetailId: appointment.salonDetailId } }

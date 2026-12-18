@@ -23,6 +23,7 @@ const Email = require('../../utils/Email')
 const factory = require('../handlerFactory')
 const bcrypt = require('bcryptjs')
 const Stripe = require('../stripe')
+const stripeAccount = require('../../helper/stripeAccount')
 // OTP generator
 const otpGenerator = require('otp-generator')
 const EmailResetPasswordOtpToAll = require('../../helper/ResetPasswordOtpToAll')
@@ -798,8 +799,27 @@ exports.login = async (req, res, next) => {
         employeeId: externalEmployeeId,
       };
 
-      // 🔹 Live Stripe check
-      if (salon?.connectAccountId) {
+      // Bug 4: a brand's branch shows the account it uses (x-salon-id, if it
+      // is one of this owner's open shops; else this shop). Single shops: as before.
+      let loginStripe = null;
+      try {
+        const asked = parseInt(req.get('x-salon-id'), 10);
+        const acting = asked > 0
+          ? await salonDetail.findOne({ where: { id: asked, userId: User.id, closedAt: null }, attributes: ['id'] })
+          : null;
+        const loginShopId = acting?.id || salon.id;
+        const loginCtx = await stripeAccount.accountContext(loginShopId);
+        if (loginCtx?.brand) loginStripe = await stripeAccount.stripeViewFor(loginShopId);
+      } catch (err) {
+        console.error('❌ Branch Stripe status on login failed:', err.message);
+      }
+
+      if (loginStripe) {
+        response.data.profileCompletion.accountConnected = loginStripe.accountConnected;
+        if (loginStripe.stripeRestrictions) response.data.stripeRestrictions = loginStripe.stripeRestrictions;
+        response.data.stripeStatus = loginStripe.stripeStatus;
+      } else if (salon?.connectAccountId) {
+        // 🔹 Live Stripe check
         const { isConnected, reason, currentlyDue } =
           await Stripe.checkStripeAccountStatus(salon.connectAccountId);
 
@@ -1275,8 +1295,25 @@ exports.session = async (req, res, next) => {
   let stripeRestrictions = null
   let subscriptionStatus = null
 
+  // Bug 4: a brand's branch shows the account it uses (the acting branch,
+  // x-salon-id; shared mode: the main shop's account). Single shops: as before.
+  let sessionStripe = null
+  try {
+    let sessionShopId = salon.id
+    try {
+      sessionShopId = (await require('../../helper/branchScope').actingSalonId(req)) || salon.id
+    } catch (err) {
+      // Not one of this login's open branches: this shop, as before.
+    }
+    const sessionCtx = await stripeAccount.accountContext(sessionShopId)
+    if (sessionCtx?.brand) sessionStripe = await stripeAccount.stripeViewFor(sessionShopId)
+  } catch (err) {
+    console.error('❌ Branch Stripe status in session failed:', err.message)
+  }
+  if (sessionStripe) stripeRestrictions = sessionStripe.stripeRestrictions
+
   // 🔹 Live Stripe check
-  if (salon?.connectAccountId) {
+  if (!sessionStripe && salon?.connectAccountId) {
     try {
       const { isConnected, reason, currentlyDue } = await Stripe.checkStripeAccountStatus(salon.connectAccountId)
       // Set stripeRestrictions to match login API format
@@ -1303,11 +1340,13 @@ exports.session = async (req, res, next) => {
     }
   }
 
-  const stripeStatus = buildStripeStatusPayload(
-    salon?.connectAccountId
-      ? salon
-      : { connectAccountId: null, stripeOnboardingStatus: STRIPE_STATUS.NOT_STARTED },
-  )
+  const stripeStatus = sessionStripe
+    ? sessionStripe.stripeStatus
+    : buildStripeStatusPayload(
+        salon?.connectAccountId
+          ? salon
+          : { connectAccountId: null, stripeOnboardingStatus: STRIPE_STATUS.NOT_STARTED },
+      )
 
   // 🔹 Check subscription status
   if (salon?.id) {
@@ -1367,7 +1406,7 @@ exports.session = async (req, res, next) => {
         hasWorkingHours: salon.times.length !== 0,
         hasTeamMembers: salon.employees.length !== 0,
         hasSubscription: isSubscription,
-        accountConnected: salon?.wallet?.accountConnected ? true : false,
+        accountConnected: sessionStripe ? sessionStripe.accountConnected : salon?.wallet?.accountConnected ? true : false,
         subscriptionStatus: subscriptionStatus, // Subscription status (e.g., 'active', 'canceled', 'cancelled', etc.)
         employeeId: externalEmployeeId,
         ...(User?.isExternalEmployee ? { renterSubscription: renterSubscriptionOf(salon) } : {}),
@@ -1797,8 +1836,24 @@ exports.sendStripeOnboardingReminders = async (req, res, next) => {
     let wouldSendActionRequired = 0
     let wouldSendPayoutsBlocked = 0
     let emailsSent = 0
+    // One reminder per Stripe account per run, and none for a branch's own
+    // account while its brand uses the main shop's account (shared mode).
+    const remindedAccounts = new Set()
 
     for (const salon of salons) {
+      if (remindedAccounts.has(salon.connectAccountId)) {
+        results.push({ salonDetailId: salon.id, status: salon.stripeOnboardingStatus, intent: null, reason: 'same_account', action: 'skipped' })
+        continue
+      }
+      remindedAccounts.add(salon.connectAccountId)
+      try {
+        if ((await stripeAccount.accountContext(salon.id))?.usesMain) {
+          results.push({ salonDetailId: salon.id, status: salon.stripeOnboardingStatus, intent: null, reason: 'branch_uses_main_account', action: 'skipped' })
+          continue
+        }
+      } catch (err) {
+        console.error('[stripe-reminders] branch account check failed for salon', salon.id, err.message)
+      }
       const owner = salon.user
       if (!owner?.email) {
         results.push({
@@ -2082,15 +2137,22 @@ exports.backfillStripeConnectStatus = async (req, res, next) => {
 
         await salon.update(update)
 
-        const [walletRecord] = await wallet.findOrCreate({
-          where: { salonDetailId: salon.id },
-          defaults: {
-            salonDetailId: salon.id,
-            accountConnected: isComplete,
-          },
-        })
-        if (walletRecord.accountConnected !== isComplete) {
-          await walletRecord.update({ accountConnected: isComplete })
+        // The card flag of every shop taking payments on this account (a
+        // branch's own account isn't used while its brand shares the main one).
+        const backfillCtx = await stripeAccount.accountContext(salon.id)
+        if (backfillCtx?.brand) {
+          await stripeAccount.syncWalletFlagsForAccount(salon.connectAccountId, isComplete)
+        } else {
+          const [walletRecord] = await wallet.findOrCreate({
+            where: { salonDetailId: salon.id },
+            defaults: {
+              salonDetailId: salon.id,
+              accountConnected: isComplete,
+            },
+          })
+          if (walletRecord.accountConnected !== isComplete) {
+            await walletRecord.update({ accountConnected: isComplete })
+          }
         }
 
         updated += 1

@@ -38,8 +38,15 @@ async function markStripeWebhookProcessed(event, accountId) {
   }
 }
 
+// The card flag (wallet.accountConnected) of every shop taking payments on
+// this account: in shared mode every branch of the brand uses the main shop's
+// account; a branch's own account is then not used (helper/stripeAccount.js).
 async function syncWalletAccountConnected(salon, isConnected) {
   try {
+    if (salon.brandId && !salon.isExternalEmployee && salon.connectAccountId) {
+      await require('../../helper/stripeAccount').syncWalletFlagsForAccount(salon.connectAccountId, isConnected)
+      return
+    }
     const [walletRecord] = await wallet.findOrCreate({
       where: { salonDetailId: salon.id },
       defaults: { salonDetailId: salon.id, accountConnected: isConnected },
@@ -49,6 +56,19 @@ async function syncWalletAccountConnected(salon, isConnected) {
     }
   } catch (err) {
     console.error('[stripe-connect webhook] wallet sync failed:', err.message)
+  }
+}
+
+// Account ids are never copied between shops, so one row owns an account; if
+// an older row shares it, it gets the same status too (emails go once).
+async function updateOtherRowsWithAccount(salon, update) {
+  try {
+    if (!salon?.connectAccountId) return
+    await salonDetail.update(update, {
+      where: { connectAccountId: salon.connectAccountId, id: { [Op.ne]: salon.id } },
+    })
+  } catch (err) {
+    console.error('[stripe-connect webhook] status of other rows failed:', err.message)
   }
 }
 
@@ -513,6 +533,7 @@ case 'account.updated': {
   const previousLastBlockedEmailAt = salon.stripeLastPayoutBlockedEmailSentAt
 
   await salon.update(update)
+  await updateOtherRowsWithAccount(salon, update)
   await syncWalletAccountConnected(salon, isComplete)
 
   console.log('[stripe-connect webhook]', {
@@ -603,10 +624,12 @@ case 'account.updated': {
         });
 
         if (capability.status === 'pending') {
-          await salon.update({
+          const pendingUpdate = {
             stripePayoutsEnabled: false,
             stripeLastStripeActivityAt: new Date(),
-          })
+          }
+          await salon.update(pendingUpdate)
+          await updateOtherRowsWithAccount(salon, pendingUpdate)
           await syncWalletAccountConnected(salon, false)
           console.log('[stripe-connect webhook] capability pending — email skipped for account:', accountId)
           break
@@ -631,6 +654,7 @@ case 'account.updated': {
         const previousLastBlockedEmailAt = salon.stripeLastPayoutBlockedEmailSentAt
 
         await salon.update(update)
+        await updateOtherRowsWithAccount(salon, update)
         await syncWalletAccountConnected(salon, isComplete)
 
         if (capability.status === 'inactive' && isActuallyPayoutBlocked(stripeAccount)) {

@@ -71,6 +71,7 @@ const ACTIONS = [
   ['DELETE', '/salon/v1/breaks/:id', 'settings', 'settings.break_remove', 'Removed a break'],
   ['POST', '/salon/v1/branches', 'settings', 'branch.add', 'Added a branch'],
   ['PATCH', '/salon/v1/branches/brand', 'settings', 'brand.rename', 'Renamed the business'],
+  ['PUT', '/salon/v1/branches/stripe-mode', 'money', 'brand.stripe_mode', 'Changed how branches take card payments'],
   ['POST', '/salon/v1/branches/:salonId/close', 'settings', 'branch.close', 'Closed a branch'],
   ['POST', '/salon/v1/branches/:salonId/reopen', 'settings', 'branch.reopen', 'Reopened a branch'],
 

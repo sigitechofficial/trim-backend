@@ -19,6 +19,26 @@ async function addIndexOnce(qi, table, fields, name) {
   await qi.addIndex(table, fields, { name })
 }
 
+// Branch Stripe accounts (helper/stripeAccount.js). Each column on its own,
+// so one failure neither stops the others nor the rest of the branch schema.
+async function ensureStripeAccountColumns(qi, DataTypes) {
+  const wanted = [
+    // The owner's choice for the brand: 'shared' (main shop's account, default) or 'own'.
+    ['brands', 'stripeMode', { type: DataTypes.STRING(8), allowNull: false, defaultValue: 'shared' }],
+    // The account a booking's card payment was taken on (null = branch's own, older bookings).
+    ['bookings', 'stripeAccountId', { type: DataTypes.STRING(64), allowNull: true }],
+    // The account a shop's Tap to Pay location was made on.
+    ['salonDetails', 'terminalLocationAccountId', { type: DataTypes.STRING(64), allowNull: true }],
+  ]
+  for (const [table, name, definition] of wanted) {
+    try {
+      await addMissingColumns(qi, table, { [name]: definition })
+    } catch (err) {
+      console.error(`[branchSchema] ${table}.${name} failed:`, err.message)
+    }
+  }
+}
+
 async function ensureBranchSchema(db) {
   const qi = db.sequelize.getQueryInterface()
   const { DataTypes } = db.Sequelize
@@ -27,6 +47,7 @@ async function ensureBranchSchema(db) {
     planPrice: { type: DataTypes.DECIMAL(10, 2), allowNull: true },
     planCurrency: { type: DataTypes.STRING(8), allowNull: true },
   })
+  await ensureStripeAccountColumns(qi, DataTypes)
   await db.activityLog.sync() // Step C
   await db.approvalRequest.sync()
   await db.approvalRule.sync()
