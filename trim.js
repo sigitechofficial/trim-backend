@@ -176,6 +176,12 @@ ensureRebookReminderSchema(db)
   .then(() => console.log('[rebookReminderSchema] ensured'))
   .catch((err) => console.error('[rebookReminderSchema] failed:', err.message))
 
+// Help & Support: website column (global sync is off).
+const { ensureHelpSupportSchema } = require('./helper/helpSupportSchema')
+ensureHelpSupportSchema(db)
+  .then(() => console.log('[helpSupportSchema] ensured'))
+  .catch((err) => console.error('[helpSupportSchema] failed:', err.message))
+
 const { ensureBookingApprovalSchema } = require('./helper/bookingApprovalSchema')
 ensureBookingApprovalSchema(db)
   .then(() => console.log('[bookingApprovalSchema] ensured'))

@@ -1823,7 +1823,7 @@ exports.fecthSalonsEarnings = async (req, res, next) => {
 
 exports.fetchHelpSupport = async (req, res, next) => {
   const data = await helpSupport.findOne({
-    attributes: ['id', 'email', 'countryCode', 'phoneNum', 'address'],
+    attributes: ['id', 'email', 'countryCode', 'phoneNum', 'address', 'website'],
   })
   return res.status(200).json({
     status: '1',
@@ -3797,7 +3797,7 @@ exports.fetchFAQs = async (req, res, next) => {
   }
 
   const support = await helpSupport.findOne({
-    attributes: ['email'],
+    attributes: ['email', 'website'],
     order: [['createdAt', 'DESC']],
   })
 
@@ -3808,6 +3808,7 @@ exports.fetchFAQs = async (req, res, next) => {
         reasons,
         support: {
           email: support?.email || '',
+          website: support?.website || '',
         },
       },
     }),
