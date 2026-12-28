@@ -94,7 +94,10 @@ async function addBranch(ownerUserId, body = {}) {
     }
 
     const from = shops.find((s) => s.id === Number(body.copyFromSalonId)) || home
-    const address = await addressDBS.create(addr, { transaction })
+    // The app's Add branch form has no country; Tap to Pay (Stripe Terminal)
+    // needs one. A country that is sent is kept.
+    const country = String(addr.country || '').trim() || 'United Kingdom'
+    const address = await addressDBS.create({ ...addr, country }, { transaction })
     const branch = await salonDetail.create(
       {
         salonName,
