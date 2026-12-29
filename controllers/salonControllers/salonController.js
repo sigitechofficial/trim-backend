@@ -5355,6 +5355,8 @@ async function tellBranchesChanged(ownerUserId, salonId) {
     console.error('[branches] change event failed:', err.message)
   }
 }
+// Also sent when Trim admin blocks or unblocks one branch (salonBlock.js).
+exports.tellBranchesChanged = tellBranchesChanged
 
 exports.closeBranch = async (req, res) => {
   const out = await branchesHelper().closeBranch(req.user.id, req.params.salonId)

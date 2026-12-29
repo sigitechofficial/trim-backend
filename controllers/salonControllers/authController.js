@@ -667,6 +667,14 @@ exports.login = async (req, res, next) => {
   });
   if (!social.ok) return next(new appError(social.message, 200));
 
+  // Bugs 27/28: staff sign in only with an active employee row (not of a
+  // blocked branch, a period not started or ended, or removed). Refused here,
+  // before any code, device row or token is made.
+  if (User.userTypeId === 3) {
+    const refusal = await require('../../helper/staffLogin').staffLoginRefusal(User.id);
+    if (refusal) return next(new appError(refusal, 200));
+  }
+
   // Step C: two-step login on a device this person hasn't confirmed yet.
   const twoStepAsk = await require('../../helper/twoStep').check(req, User)
   if (twoStepAsk) return res.json(twoStepAsk)
@@ -880,10 +888,15 @@ exports.login = async (req, res, next) => {
   // Employee Login
   // -----------------------------
   else if (User.userTypeId === 3) {
-    const employeeDetails = await employee.findOne({
-      where: { userId: User.id },
+    // The oldest active row (checked above that there is one): its branch,
+    // access and details, never a blocked or ended branch's row.
+    const employeeDetails = await require('../../helper/staffLogin').activeStaffRow(User.id, {
       include: [{ model: employeeService }, { model: employeeWagesMethod }, { model: time }],
     });
+    // Blocked in the moment since the check above: no token.
+    if (!employeeDetails) {
+      return next(new appError(await require('../../helper/staffLogin').staffLoginRefusal(User.id) || 'Please try again.', 200));
+    }
 
     let access = await employeeAccess.findAll({ where: { employeeId: employeeDetails.id } });
     if (access.length < 1)
@@ -1435,23 +1448,32 @@ exports.employeeSession = async (req, res, next) => {
   }
   // If user is an employee. Step B: someone in several branches gets the row
   // (and permissions) of the branch the app is in (x-salon-id).
+  // Bugs 27/28: only an active row (the asked branch's too); none left (a
+  // blocked branch, an ended period, removed) = signed out, as a revoked token.
+  const staffLogin = require('../../helper/staffLogin')
   const askedSalon = parseInt(req.get('x-salon-id'), 10)
   const inAsked = askedSalon > 0
-    ? await employee.findOne({ where: { userId, salonDetailId: askedSalon, deleted: false }, attributes: ['id'] })
+    ? await staffLogin.activeStaffRowIn(userId, askedSalon, { attributes: ['id'] })
     : null
-  const employeeDetails = await employee.findOne({
-    where: inAsked ? { id: inAsked.id } : {
-      userId: userId,
+  const sessionInclude = [
+    {
+      model: employeeService,
     },
-    include: [
-      {
-        model: employeeService,
-      },
-      { model: employeeWagesMethod },
-      { model: time },
-      { model: user },
-    ],
-  })
+    { model: employeeWagesMethod },
+    { model: time },
+    { model: user },
+  ]
+  const employeeDetails = inAsked
+    ? await employee.findOne({ where: { id: inAsked.id }, include: sessionInclude })
+    : await staffLogin.activeStaffRow(userId, { include: sessionInclude })
+  if (!employeeDetails) {
+    return res.json({
+      status: '0',
+      message: 'Access Denied',
+      data: {},
+      error: (await staffLogin.staffLoginRefusal(userId)) || '',
+    })
+  }
 
   let access = await employeeAccess.findAll({
     where: { employeeId: employeeDetails.id },

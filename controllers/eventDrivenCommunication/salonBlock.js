@@ -6,7 +6,24 @@ const { sendEvent } = require('../../socket_io')
 // change, so someone who also works in other branches carries on there; only
 // people left with no active branch are signed out. Unblock turns back on just
 // the rows the block turned off (never someone the owner blocked themselves).
-exports.branchBlock = async (salonId, newStatus) => {
+// Bug 27: afterwards the owner's phones and the branch's team get
+// 'branches-changed' (as on close/reopen), so an open app reads its branch
+// list again. The whole-account block (salonBlock) passes tellApps: false and
+// signs everyone out as before.
+exports.branchBlock = async (salonId, newStatus, { tellApps = true } = {}) => {
+  const done = await setBranchRows(salonId, newStatus)
+  if (done === true && tellApps) {
+    try {
+      const shop = await salonDetail.findByPk(salonId, { attributes: ['userId'] })
+      if (shop?.userId) await require('../salonControllers/salonController').tellBranchesChanged(shop.userId, salonId)
+    } catch (err) {
+      console.error('[branchBlock] branches-changed failed:', err.message)
+    }
+  }
+  return done
+}
+
+async function setBranchRows(salonId, newStatus) {
   try {
     const { Op } = require('sequelize')
     await salonDetail.update({ status: newStatus }, { where: { id: salonId } })
@@ -49,7 +66,7 @@ exports.salonBlock = async (userId, newStatus) => {
       attributes: ['id'],
     })
     if (branches.length > 1) {
-      await Promise.all(branches.slice(1).map((b) => exports.branchBlock(b.id, newStatus)))
+      await Promise.all(branches.slice(1).map((b) => exports.branchBlock(b.id, newStatus, { tellApps: false })))
     }
     const salon = await salonDetail.findOne({
       where: { id: branches.length ? branches[0].id : -1 },
