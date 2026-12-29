@@ -2039,7 +2039,8 @@ exports.employeesWithAllServices = async (req, res, next) => {
     attributes: ['employeeId'],
     include: {
       model: employee,
-      where: { deleted: false, status: true, isExternalEmployee: false },
+      // Bug 21: only people who take client bookings (the calendar's rule).
+      where: { deleted: false, status: true, isExternalEmployee: false, bookable: true },
     },
     group: ['employeeId'],
     having: literal(`COUNT(DISTINCT serviceId) = ${services.length}`),
@@ -2073,6 +2074,7 @@ exports.employeesWithAllServices = async (req, res, next) => {
           deleted: false,
           status: true,
           isExternalEmployee: false,
+          bookable: true, // Bug 21
         },
         attributes: [
           'id',
@@ -2846,6 +2848,7 @@ exports.addWalkinBooking = async (req, res, next) => {
         salonDetailId: SalonDetail.id,
         deleted: false,
         status: true,
+        bookable: true, // Bug 21: "Anyone" is someone who takes client bookings
       },
       attributes: ['id'],
       include: [
@@ -4078,6 +4081,7 @@ exports.rescheduleMultipleEmployeeAppointment = async (req, res, next) => {
         deleted: false,
         status: true,
         isExternalEmployee: false,
+        bookable: true, // Bug 21: "Anyone" is someone who takes client bookings
       },
       attributes: ['id'],
       include: [
@@ -4414,6 +4418,15 @@ exports.serviceData = async (req, res, next) => {
       isExternalEmployee: false,
       // Add your conditions here
       salonDetailId: await actingSalonId(req), // the acting branch (Step A)
+      // Bug 21: people who take client bookings (the calendar's rule), and
+      // anyone who already has a service in this booking, so it can still be
+      // edited.
+      [Op.or]: [
+        { bookable: true },
+        ...(Number(jobData?.bookingId) > 0
+          ? [literal(`EXISTS (SELECT 1 FROM jobs bj WHERE bj.employeeId = employee.id AND bj.bookingId = ${Number(jobData.bookingId)} AND bj.deletedAt IS NULL)`)]
+          : []),
+      ],
     },
     attributes: [
       ['id', 'employeeId'],
