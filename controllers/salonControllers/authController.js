@@ -1446,6 +1446,15 @@ exports.employeeSession = async (req, res, next) => {
   if (!User) {
     throw new appError('Inavlid user', 400)
   }
+  // Bug 5: a staff login reads only its own session (the app sends its own
+  // user id). Tokens since Step A name the staff member; older ones are
+  // matched by this device being linked to that staff user at login.
+  const ownSession = req.user?.staffUserId
+    ? String(req.user.staffUserId) === String(User.id)
+    : User.userTypeId === 3 && !!req.user?.dvToken && (User.deviceTokens || []).some((d) => d.tokenId === req.user.dvToken)
+  if (!ownSession) {
+    return res.json({ status: '0', message: 'Access Denied', data: {}, error: 'You are not authorized to access it' })
+  }
   // If user is an employee. Step B: someone in several branches gets the row
   // (and permissions) of the branch the app is in (x-salon-id).
   // Bugs 27/28: only an active row (the asked branch's too); none left (a

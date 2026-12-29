@@ -1130,12 +1130,21 @@ exports.salonProfile = async (req, res, next) => {
   //         : Convert.convertTo12HourFormat(timeSlot.closingTime)
   // })
 
+  // Bug 5: staff (manager, receptionist, barber) don't get the owner's email
+  // and phone: the fields stay (older apps read them), empty. The owner and a
+  // chair renter on their own shop see them as before.
+  const actor = await resolveRequestActor(req)
+  if (!actor.isOwner && salonData.user) {
+    salonData.user.setDataValue('email', '')
+    salonData.user.setDataValue('phoneNum', '')
+    salonData.user.setDataValue('countryCode', '')
+  }
+
   // Bug 4: a branch of a brand shows the account it uses (shared mode: the
   // main shop's; that dashboard is the owner's only). Single shops: as before.
   const profileAccount = await stripeAccount.accountContext(salonData.id)
   if (profileAccount?.brand) {
     const view = await stripeAccount.stripeViewFor(salonData.id)
-    const actor = await resolveRequestActor(req)
     const stripeDashboardlink = await stripeAccount.dashboardLinkFor(view?.ctx, actor.isOwner)
     return res.json(
       returnFunction('1', 'Shop profile', {
@@ -1163,6 +1172,12 @@ exports.salonProfile = async (req, res, next) => {
       stripeStatus = buildStripeStatusPayload(salonData)
     } catch (syncErr) {
       console.error('❌ Stripe status sync in salonProfile failed:', syncErr.message)
+    }
+
+    // Bug 5: the Stripe dashboard is the owner's only (as for brands): no
+    // link is made for staff.
+    if (!actor.isOwner) {
+      return res.json(returnFunction('1', 'Shop profile', { salonData, stripeStatus }, ''))
     }
 
     let link = salonData?.connectAccountId

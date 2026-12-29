@@ -40,6 +40,7 @@ const { salonDetails } = require('../userControllers/customerController')
 const { sortAndCompleteTimes } = require('../../utils/timesFormator')
 const { blockEmployees } = require('../eventDrivenCommunication/blockEmployees')
 const { actingSalonId } = require('../../helper/branchScope')
+const { resolveRequestActor } = require('../../helper/bookingRequestAccess')
 
 const {
   processAllAppointments,
@@ -691,6 +692,14 @@ exports.employeeDetail = async (req, res, next) => {
   if (!result) return next(new appError('Data not found', 404))
 
   const employeeData = JSON.parse(JSON.stringify(result))
+
+  // Bug 5: staff who open the owner's team profile don't get the owner's email
+  // and phone (as in the shop profile): the fields stay, empty.
+  if (employeeData.isOwner && employeeData.user && !(await resolveRequestActor(req)).isOwner) {
+    employeeData.user.email = ''
+    employeeData.user.countryCode = ''
+    employeeData.user.phoneNum = ''
+  }
 
   const methodId = employeeData.employeeWagesMethod?.wagesMethodId
   let paymentPending = false
