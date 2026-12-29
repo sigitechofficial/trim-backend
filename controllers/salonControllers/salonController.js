@@ -5345,11 +5345,21 @@ exports.branchesWallet = async (req, res) =>
 // A branch closed or reopened: the owner's phones (every branch room) and that
 // branch's team get 'branches-changed', so an open app fetches its branch list
 // again and leaves a closed branch. A phone that misses it finds out on its
-// next call ("You don't have access to this branch.").
+// next call ("You don't have access to this branch."). A team member's rooms in
+// their other branches get it too: a phone that connected while this branch was
+// closed or blocked is not in this branch's room, and would miss it opening.
 async function tellBranchesChanged(ownerUserId, salonId) {
   try {
     const shops = await salonDetail.findAll({ where: { userId: ownerUserId }, attributes: ['id'] })
-    const team = await employee.findAll({ where: { salonDetailId: salonId, deleted: { [Op.or]: [false, null] } }, attributes: ['id'] })
+    const here = await employee.findAll({ where: { salonDetailId: salonId, deleted: { [Op.or]: [false, null] } }, attributes: ['userId'] })
+    const team = await employee.findAll({
+      where: {
+        userId: here.map((e) => e.userId).filter(Boolean),
+        salonDetailId: shops.map((s) => s.id),
+        deleted: { [Op.or]: [false, null] },
+      },
+      attributes: ['id'],
+    })
     emitToRooms([...shops.map((s) => `${s.id}S`), ...team.map((e) => `${e.id}E`)], 'branches-changed', { salonId: Number(salonId) })
   } catch (err) {
     console.error('[branches] change event failed:', err.message)
