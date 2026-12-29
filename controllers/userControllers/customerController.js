@@ -59,6 +59,7 @@ const renterMove = require('../../helper/renterMove')
 const stripeAccount = require('../../helper/stripeAccount')
 const chairMarket = require('../../helper/chairMarket')
 const mobileBarber = require('../../helper/mobileBarber')
+const cancelShare = require('../../helper/cancelShare')
 const { barberClash } = require('../../helper/bookingClash')
 const { periodRefusalFor } = require('../../helper/accessPeriods')
 const mobileVisitStatus = require('../../helper/mobileVisitStatus')
@@ -2987,8 +2988,6 @@ exports.cancelAppointment = async (req, res, next) => {
     return res.status(404).json({ message: 'Booking not found' })
   }
 
-  const finePercentage = req.body?.cancellationPercentage ?? 0
-
   const appointment = bookingData
   // The account this booking's card money is on (stays right after a switch of mode).
   const bookingAccount = await stripeAccount.bookingAccountId(appointment)
@@ -3035,16 +3034,31 @@ exports.cancelAppointment = async (req, res, next) => {
   }
   // Home visit: the policy applies to the services only; the travel fee is
   // charged only once the barber has set off. Worked out here, not in the app.
+  // Bug 30: the percentage too, from the booking's own policy version and the
+  // shop's UK time (the client app sends 0). No matching window: as before.
+  let travelCharged = 0
   if (appointment.isMobileVisit) {
+    const policies = appointment.cancellationPolicyVersion
+      ? await cancellationPolicy.findAll({
+          where: { salonDetailId: appointment.salonDetailId, version: appointment.cancellationPolicyVersion },
+          attributes: ['hoursBeforeBooking', 'refundPercentage'],
+        })
+      : []
+    const policyPct = cancelShare.policyPercent(policies, cancelShare.hoursBefore(appointment.on, appointment.startTime))
+    const barberSetOff = !!(appointment.onTheWayAt || appointment.arrivedAt)
     req.body.cancellationCharges = mobileBarber.cancellationCharge({
       total: appointment.total,
       travelFee: appointment.travelFee,
-      percent: req.body?.cancellationPercentage,
-      barberSetOff: !!(appointment.onTheWayAt || appointment.arrivedAt),
+      percent: policyPct ?? req.body?.cancellationPercentage,
+      barberSetOff,
     })
+    travelCharged = barberSetOff ? Number(appointment.travelFee) || 0 : 0
   }
   // Booked before the barber moved shop: no cancellation charge.
-  if (await renterMove.freeCancelAfterMove(appointment.id)) req.body.cancellationCharges = 0
+  if (await renterMove.freeCancelAfterMove(appointment.id)) {
+    req.body.cancellationCharges = 0
+    travelCharged = 0
+  }
 
   //& Refund or extra amount chagr will be here
   const updatedBooking = {
@@ -3155,7 +3169,19 @@ exports.cancelAppointment = async (req, res, next) => {
 
   await saveCustomerCancellationReason(appointment.id, req.user.id, req.body)
 
-  calculatePayoutsOnBooking(appointment, finePercentage, 'cancel')
+  // Bug 30: Team pay counts the cancellation at the share that was charged
+  // (as a no-show), not the app's percentage (always 0). Nothing charged = 0.
+  // A home visit: the services' share, without the travel fee.
+  const chargedAmount =
+    updatedBooking.status === 'cancel' && updatedBooking.finalPayment === 'paid' ? updatedBooking.total : 0
+  const chargedPercent =
+    cancelShare.chargedRatio({
+      charged: chargedAmount,
+      total: appointment.total,
+      travelFee: appointment.isMobileVisit ? appointment.travelFee : 0,
+      travelCharged,
+    }) * 100
+  calculatePayoutsOnBooking(appointment, chargedPercent, 'cancel')
   cancelByCustomer(appointment.id) //Notifications etc
   socketForCalendar({ appointmentId: bookingId, type: 'finish', status: 'cancel' })
 

@@ -228,8 +228,8 @@ async function countFromJoinDay(employeeId) {
     }
     // A cancelled or no-show booking that was charged: the share charged.
     if (b.status !== j.status || b.finalPayment !== 'paid') continue
-    const sub = Number(b.subTotal || 0)
-    const ratio = sub > 0 ? Math.min(1, Number(b.total || 0) / sub) : 0
+    // The same share as a client's cancellation (helper/cancelShare.js).
+    const ratio = require('./cancelShare').chargedRatio({ charged: b.total, total: b.subTotal })
     if (!(ratio > 0)) continue
     const total = round2(Number(j.total || 0) * ratio)
     rows.push({ jobId: j.id, bookingId: j.bookingId, employeeId, total, commission: round2(total * pct / 100), withPercentage: pct, byJob: j.status, appointmentClosed: true })
