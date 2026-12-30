@@ -53,6 +53,24 @@ async function addToBranch(ownerUserId, sourceEmployeeId, targetSalonId, { role,
       return { row: existing, created: false }
     }
 
+    // A team member works in one branch; only a manager may be in several.
+    // Access for a period (cover at another branch, Step C) is still allowed.
+    if (!period && (role || source.role || 'barber') !== 'manager') {
+      const other = await employee.findOne({
+        where: {
+          userId: source.userId,
+          deleted: false,
+          salonDetailId: { [Op.ne]: target.id },
+          [Op.or]: [{ accessState: null }, { accessState: { [Op.ne]: 'ended' } }],
+        },
+        include: { model: salonDetail, where: ownBranchesWhere(ownerUserId), attributes: ['salonName'], required: true },
+        transaction: t,
+      })
+      if (other) {
+        throw new AppError(`This team member already works at ${other.salonDetail.salonName}. A team member can work in one branch only; only a manager can work in more than one.`, 200)
+      }
+    }
+
     const row = await employee.create(
       {
         position: source.position,

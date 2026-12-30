@@ -1,8 +1,9 @@
 // Time off for team members (holidays). The owner, or a manager with team
 // access, marks a day as Paid or Unpaid, full day or one half of the person's
-// hours that day. Time off is for the person (all their branches): no client
-// slots that day, and a full day can't be booked. Unpaid days come off the
-// salary of the branch row it was marked on (utils/salariesCalculations.js).
+// hours that day, for all the person's branches (scope 'all') or only the
+// branch it was marked in (scope 'branch'): no client slots there that day,
+// and a full day can't be booked. Unpaid days come off the salary of each
+// branch the time off covers (utils/salariesCalculations.js).
 // Global sync is off, so the table is made at server start.
 const { Op } = require('sequelize')
 const { DateTime } = require('luxon')
@@ -10,6 +11,7 @@ const db = require('../models')
 
 const UK = 'Europe/London'
 const PARTS = ['full', 'am', 'pm']
+const SCOPES = ['all', 'branch']
 const OPEN = ['pending', 'book', 'requested', 'save-unpaid']
 const REFUSAL = 'This team member is on time off on this day. Please choose another day or team member.'
 
@@ -25,12 +27,22 @@ async function ensureStaffLeaveSchema() {
     day DATE NOT NULL,
     part VARCHAR(10) NOT NULL DEFAULT 'full',
     paid TINYINT(1) NOT NULL DEFAULT 0,
+    scope VARCHAR(10) NOT NULL DEFAULT 'all',
     createdBy INT NULL,
     createdAt DATETIME NULL,
     deletedAt DATETIME NULL,
     KEY staffLeaves_user_day (userId, day),
     KEY staffLeaves_employee_day (employeeId, day))`)
+  // Tables made before scope existed get the column (old rows: all branches).
+  const [cols] = await db.sequelize.query(
+    "SELECT COLUMN_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'staffLeaves' AND COLUMN_NAME = 'scope'",
+  )
+  if (!cols.length) await db.sequelize.query("ALTER TABLE staffLeaves ADD COLUMN scope VARCHAR(10) NOT NULL DEFAULT 'all' AFTER paid")
 }
+
+// Time off that covers an employee row: its own branch's, or the person's for all branches.
+const COVERS = "((scope = 'branch' AND employeeId IN (:empIds)) OR (scope <> 'branch' AND userId IN (:userIds)))"
+
 
 /** Employee row id → person (userId) for these rows. */
 async function usersOf(employeeIds) {
@@ -48,11 +60,15 @@ async function partsOn(employeeIds, day) {
   const userIds = [...new Set(users.values())].filter(Boolean)
   if (!userIds.length) return out
   const [rows] = await db.sequelize.query(
-    'SELECT userId, part FROM staffLeaves WHERE deletedAt IS NULL AND day = :day AND userId IN (:userIds)',
-    { replacements: { day: dayOf(day), userIds } },
+    `SELECT userId, employeeId, scope, part FROM staffLeaves WHERE deletedAt IS NULL AND day = :day AND ${COVERS}`,
+    { replacements: { day: dayOf(day), userIds, empIds: [...users.keys()] } },
   )
-  const byUser = new Map(rows.map((r) => [r.userId, r.part]))
-  for (const [empId, userId] of users) if (byUser.has(userId)) out.set(empId, byUser.get(userId))
+  const byUser = new Map(rows.filter((r) => r.scope !== 'branch').map((r) => [r.userId, r.part]))
+  const byRow = new Map(rows.filter((r) => r.scope === 'branch').map((r) => [r.employeeId, r.part]))
+  for (const [empId, userId] of users) {
+    const part = byRow.get(empId) || byUser.get(userId)
+    if (part) out.set(empId, part)
+  }
   return out
 }
 
@@ -63,8 +79,8 @@ async function partsBetween(employeeId, from, to) {
   if (!userId || !isDay(dayOf(from)) || !isDay(dayOf(to))) return new Map()
   const [rows] = await db.sequelize.query(
     `SELECT DATE_FORMAT(day, '%Y-%m-%d') AS day, part FROM staffLeaves
-      WHERE deletedAt IS NULL AND userId = :userId AND day BETWEEN :from AND :to`,
-    { replacements: { userId, from: dayOf(from), to: dayOf(to) } },
+      WHERE deletedAt IS NULL AND ${COVERS} AND day BETWEEN :from AND :to`,
+    { replacements: { userIds: [userId], empIds: [Number(employeeId)], from: dayOf(from), to: dayOf(to) } },
   )
   return new Map(rows.map((r) => [r.day, r.part]))
 }
@@ -119,9 +135,11 @@ async function applyToRows(rows, day) {
   return out
 }
 
-/** Open bookings this person has on `day` in any branch (time off warning). */
-async function bookingsOn(userId, day) {
-  const rows = await db.employee.findAll({ where: { userId, deleted: false }, attributes: ['id'] })
+/** Open bookings on `day` (time off warning): in any branch of the person, or only this row's. */
+async function bookingsOn(userId, day, onlyEmployeeId = null) {
+  const rows = onlyEmployeeId
+    ? [{ id: onlyEmployeeId }]
+    : await db.employee.findAll({ where: { userId, deleted: false }, attributes: ['id'] })
   if (!rows.length) return []
   const jobs = await db.jobs.findAll({
     where: { employeeId: rows.map((r) => r.id), status: 'assign', on: day },
@@ -149,13 +167,20 @@ async function bookingsOn(userId, day) {
 
 const todayUK = () => DateTime.now().setZone(UK).toISODate()
 
+/** How many branches the person works in now (the app offers "Only this branch" when 2+). */
+async function branchCount(employeeId) {
+  const row = await db.employee.findByPk(employeeId, { attributes: ['id', 'userId'] })
+  if (!row) return 0
+  return db.employee.count({ where: { userId: row.userId, deleted: false, [Op.or]: [{ accessState: null }, { accessState: { [Op.ne]: 'ended' } }] } })
+}
+
 /** The person's time off from 60 days ago on, for the app's list. */
 async function list(employeeId) {
   const row = await db.employee.findByPk(employeeId, { attributes: ['id', 'userId'] })
   if (!row) return []
   const from = DateTime.now().setZone(UK).minus({ days: 60 }).toISODate()
   const [rows] = await db.sequelize.query(
-    `SELECT l.id, DATE_FORMAT(l.day, '%Y-%m-%d') AS day, l.part, l.paid, l.salonDetailId, s.salonName AS branch
+    `SELECT l.id, DATE_FORMAT(l.day, '%Y-%m-%d') AS day, l.part, l.paid, l.scope, l.salonDetailId, s.salonName AS branch
        FROM staffLeaves l LEFT JOIN salonDetails s ON s.id = l.salonDetailId
       WHERE l.deletedAt IS NULL AND l.userId = :userId AND l.day >= :from
       ORDER BY l.day ASC`,
@@ -168,14 +193,15 @@ async function list(employeeId) {
  * Mark a day. With open bookings that day and no `confirm`, nothing is saved:
  * the answer lists the bookings so the app can warn first.
  */
-async function add({ employeeId, day, part, paid, confirm, salonDetailId, byUserId }) {
+async function add({ employeeId, day, part, paid, scope, confirm, salonDetailId, byUserId }) {
   const row = await db.employee.findOne({ where: { id: employeeId, deleted: false }, attributes: ['id', 'userId', 'salonDetailId'] })
   if (!row) return { status: '0', message: 'This team member is not in your shop.' }
   if (!isDay(day)) return { status: '0', message: 'Please choose a day.' }
   if (day < todayUK()) return { status: '0', message: 'Please choose today or a later day.' }
   const p = PARTS.includes(part) ? part : 'full'
+  const sc = SCOPES.includes(scope) ? scope : 'all'
   if (!confirm) {
-    const bookings = await bookingsOn(row.userId, day)
+    const bookings = await bookingsOn(row.userId, day, sc === 'branch' ? row.id : null)
     if (bookings.length) {
       return {
         status: '2',
@@ -184,22 +210,18 @@ async function add({ employeeId, day, part, paid, confirm, salonDetailId, byUser
       }
     }
   }
-  const [existing] = await db.sequelize.query(
-    'SELECT id FROM staffLeaves WHERE deletedAt IS NULL AND userId = :userId AND day = :day LIMIT 1',
-    { replacements: { userId: row.userId, day } },
+  // One entry per day: for all branches it replaces the person's entries that
+  // day; for this branch it replaces an all-branches entry and this branch's own.
+  await db.sequelize.query(
+    `UPDATE staffLeaves SET deletedAt = UTC_TIMESTAMP() WHERE deletedAt IS NULL AND userId = :userId AND day = :day
+      AND (:sc = 'all' OR scope <> 'branch' OR employeeId = :employeeId)`,
+    { replacements: { userId: row.userId, day, sc, employeeId: row.id } },
   )
-  if (existing.length) {
-    await db.sequelize.query(
-      'UPDATE staffLeaves SET part = :part, paid = :paid, employeeId = :employeeId, salonDetailId = :salonDetailId, createdBy = :by WHERE id = :id',
-      { replacements: { part: p, paid: paid ? 1 : 0, employeeId: row.id, salonDetailId: salonDetailId || row.salonDetailId, by: byUserId || null, id: existing[0].id } },
-    )
-  } else {
-    await db.sequelize.query(
-      `INSERT INTO staffLeaves (userId, employeeId, salonDetailId, day, part, paid, createdBy, createdAt)
-       VALUES (:userId, :employeeId, :salonDetailId, :day, :part, :paid, :by, UTC_TIMESTAMP())`,
-      { replacements: { userId: row.userId, employeeId: row.id, salonDetailId: salonDetailId || row.salonDetailId, day, part: p, paid: paid ? 1 : 0, by: byUserId || null } },
-    )
-  }
+  await db.sequelize.query(
+    `INSERT INTO staffLeaves (userId, employeeId, salonDetailId, day, part, paid, scope, createdBy, createdAt)
+     VALUES (:userId, :employeeId, :salonDetailId, :day, :part, :paid, :scope, :by, UTC_TIMESTAMP())`,
+    { replacements: { userId: row.userId, employeeId: row.id, salonDetailId: salonDetailId || row.salonDetailId, day, part: p, paid: paid ? 1 : 0, scope: sc, by: byUserId || null } },
+  )
   return { status: '1', message: 'Time off saved.', data: { timeOff: await list(row.id) } }
 }
 
@@ -214,16 +236,19 @@ async function remove({ employeeId, id }) {
 }
 
 /**
- * Unpaid days (a half counts 0.5) marked on this employee row with
- * from < day <= to (YYYY-MM-DD), for the salary of that period.
+ * Unpaid days (a half counts 0.5) that cover this employee row (its branch's,
+ * or the person's for all branches) with from < day <= to (YYYY-MM-DD), for
+ * the salary of that branch row for that period.
  */
 async function unpaidDays(employeeId, from, to) {
   if (!employeeId || !isDay(dayOf(from)) || !isDay(dayOf(to))) return 0
+  const userId = (await usersOf(employeeId)).get(Number(employeeId))
+  if (!userId) return 0
   const [rows] = await db.sequelize.query(
     `SELECT COALESCE(SUM(CASE WHEN part = 'full' THEN 1 ELSE 0.5 END), 0) AS n
-       FROM staffLeaves WHERE deletedAt IS NULL AND paid = 0 AND employeeId = :employeeId
+       FROM staffLeaves WHERE deletedAt IS NULL AND paid = 0 AND ${COVERS}
         AND day > :from AND day <= :to`,
-    { replacements: { employeeId, from: dayOf(from), to: dayOf(to) } },
+    { replacements: { userIds: [userId], empIds: [Number(employeeId)], from: dayOf(from), to: dayOf(to) } },
   )
   return Number(rows?.[0]?.n || 0)
 }
@@ -237,6 +262,7 @@ module.exports = {
   blocksFor,
   applyToRows,
   bookingsOn,
+  branchCount,
   list,
   add,
   remove,

@@ -5,7 +5,8 @@ const test = require('node:test')
 const assert = require('node:assert/strict')
 const path = require('path')
 
-let leaveRows = [] // { userId, employeeId, day, part, paid }
+let leaveRows = [] // { userId, employeeId, day, part, paid, scope }
+const covers = (l, r) => (l.scope === 'branch' ? r.empIds.includes(l.employeeId) : r.userIds.includes(l.userId))
 const employees = [
   { id: 11, userId: 5, salonDetailId: 1 }, // branch A row
   { id: 22, userId: 5, salonDetailId: 2 }, // same person, branch B row
@@ -24,12 +25,12 @@ Object.assign(require.cache[modelsFile].exports, {
     query: async (sql, { replacements: r } = {}) => {
       if (/SUM\(CASE/.test(sql)) {
         const n = leaveRows
-          .filter((l) => !l.paid && l.employeeId === r.employeeId && l.day > r.from && l.day <= r.to)
+          .filter((l) => !l.paid && covers(l, r) && l.day > r.from && l.day <= r.to)
           .reduce((a, l) => a + (l.part === 'full' ? 1 : 0.5), 0)
         return [[{ n }]]
       }
-      if (/day = :day/.test(sql)) return [leaveRows.filter((l) => l.day === r.day && r.userIds.includes(l.userId))]
-      if (/BETWEEN :from AND :to/.test(sql)) return [leaveRows.filter((l) => l.userId === r.userId && l.day >= r.from && l.day <= r.to)]
+      if (/day = :day/.test(sql)) return [leaveRows.filter((l) => l.day === r.day && covers(l, r)).map((l) => ({ scope: 'all', ...l }))]
+      if (/BETWEEN :from AND :to/.test(sql)) return [leaveRows.filter((l) => covers(l, r) && l.day >= r.from && l.day <= r.to)]
       return [[]]
     },
   },
@@ -69,14 +70,23 @@ test('a half day does not refuse the day, only adds busy time for "Anyone"', asy
   assert.deepEqual(out2.map((r) => r.id), [33])
 })
 
-test('unpaid days count on the branch row they were marked on; paid days never', async () => {
+test('only this branch: slots close there only; the other branch is open', async () => {
+  leaveRows = [{ userId: 5, employeeId: 11, day: '2027-01-10', part: 'full', paid: false, scope: 'branch' }]
+  assert.ok(await leave.refusalFor(11, '2027-01-10'))
+  assert.equal(await leave.refusalFor(22, '2027-01-10'), null, 'other branch row works that day')
+  assert.equal((await leave.partsBetween(22, '2027-01-01', '2027-01-31')).size, 0)
+  assert.equal((await leave.partsBetween(11, '2027-01-01', '2027-01-31')).get('2027-01-10'), 'full')
+})
+
+test('unpaid days: all branches cut every branch salary; only this branch cuts that one; paid never', async () => {
   leaveRows = [
-    { userId: 5, employeeId: 11, day: '2027-01-10', part: 'full', paid: false },
-    { userId: 5, employeeId: 11, day: '2027-01-11', part: 'pm', paid: false },
-    { userId: 5, employeeId: 11, day: '2027-01-12', part: 'full', paid: true },
+    { userId: 5, employeeId: 11, day: '2027-01-10', part: 'full', paid: false, scope: 'all' },
+    { userId: 5, employeeId: 11, day: '2027-01-11', part: 'pm', paid: false, scope: 'branch' },
+    { userId: 5, employeeId: 11, day: '2027-01-12', part: 'full', paid: true, scope: 'all' },
   ]
   assert.equal(await leave.unpaidDays(11, '2027-01-01', '2027-01-31'), 1.5)
-  assert.equal(await leave.unpaidDays(22, '2027-01-01', '2027-01-31'), 0, 'other branch salary untouched')
+  assert.equal(await leave.unpaidDays(22, '2027-01-01', '2027-01-31'), 1, 'other branch: only the all-branches day')
+  assert.equal(await leave.unpaidDays(33, '2027-01-01', '2027-01-31'), 0, 'someone else')
   assert.equal(await leave.unpaidDays(11, '2027-01-10', '2027-01-31'), 0.5, 'from is not included')
 })
 
