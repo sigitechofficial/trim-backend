@@ -398,6 +398,12 @@ router.put(
   protect,
   catchAsync(adminController.updateHelpSupport),
 )
+// Privacy policy and terms links the apps open (empty = app's own link).
+const appLinks = require('../../helper/appLinks')
+router.get('/app-links', protect, catchAsync(async (req, res) =>
+  res.json({ status: '1', message: 'App links', data: await appLinks.getLinks(), error: '' })))
+router.put('/app-links', protect, catchAsync(async (req, res) =>
+  res.json({ status: '1', message: 'Links saved.', data: await appLinks.saveLinks(req.body || {}), error: '' })))
 
 //! 9.Reports -------------------------------------------------------------------------------
 

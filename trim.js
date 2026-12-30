@@ -127,6 +127,18 @@ app.get('/app-config.json', async (req, res) => {
   }
 })
 
+// ─── Public: privacy policy and terms links for the apps (no auth) ───────────
+// Set in admin → Help & support → App links. Empty = the app keeps its own link.
+app.get('/app-links.json', async (req, res) => {
+  try {
+    const data = await require('./helper/appLinks').getLinks()
+    return res.status(200).json({ status: '1', message: 'App links', data, error: '' })
+  } catch (err) {
+    console.error('[appLinks] /app-links.json error:', err.message)
+    return res.status(200).json({ status: '1', message: 'App links', data: {}, error: '' })
+  }
+})
+
 // ─── Deep linking: App Links / Universal Links verification + share fallbacks ─
 // Mounted at root so it serves /.well-known/* and /salon-detail/:id etc.
 app.use('/', deepLinkRoute)
@@ -181,6 +193,11 @@ const { ensureHelpSupportSchema } = require('./helper/helpSupportSchema')
 ensureHelpSupportSchema(db)
   .then(() => console.log('[helpSupportSchema] ensured'))
   .catch((err) => console.error('[helpSupportSchema] failed:', err.message))
+
+require('./helper/appLinks')
+  .ensureAppLinksSchema()
+  .then(() => console.log('[appLinksSchema] ensured'))
+  .catch((err) => console.error('[appLinksSchema] failed:', err.message))
 
 const { ensureBookingApprovalSchema } = require('./helper/bookingApprovalSchema')
 ensureBookingApprovalSchema(db)
