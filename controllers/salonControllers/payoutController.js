@@ -825,6 +825,7 @@ exports.salaryEmployeeAccount = async (req, res, next) => {
     amount,
     lastExpectedDate,
     cycle,
+    input?.id,
   )
   if (parseFloat(remainings.amount) > 0) {
     data.totalSalary = `${parseFloat(data.totalSalary) + parseFloat(remainings.totalTransfer)}`

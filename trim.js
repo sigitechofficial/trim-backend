@@ -204,6 +204,11 @@ require('./helper/shopLoginCode')
   .then(() => console.log('[appSettingsSchema] ensured'))
   .catch((err) => console.error('[appSettingsSchema] failed:', err.message))
 
+require('./helper/staffLeave')
+  .ensureStaffLeaveSchema()
+  .then(() => console.log('[staffLeaveSchema] ensured'))
+  .catch((err) => console.error('[staffLeaveSchema] failed:', err.message))
+
 const { ensureBookingApprovalSchema } = require('./helper/bookingApprovalSchema')
 ensureBookingApprovalSchema(db)
   .then(() => console.log('[bookingApprovalSchema] ensured'))

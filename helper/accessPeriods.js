@@ -85,6 +85,15 @@ async function periodRefusalFor(employeeIds, on) {
   return null
 }
 
+/**
+ * periodRefusalFor, then a full day of time off (helper/staffLeave): for slots,
+ * new bookings and moves. Not for changes to a booking already on that day
+ * (the owner kept it when marking the time off).
+ */
+async function dayRefusalFor(employeeIds, on) {
+  return (await periodRefusalFor(employeeIds, on)) || (await require('./staffLeave').refusalFor(employeeIds, on))
+}
+
 /** Open bookings this row has at its branch after its last day. */
 async function bookingsAfterPeriod(row) {
   const last = ukDay(row.accessUntil)
@@ -155,4 +164,4 @@ async function runAccessPeriods(now = new Date()) {
   return summary
 }
 
-module.exports = { runAccessPeriods, periodRefusal, periodRefusalFor, bookableRow, bookingsAfterPeriod, warnOwnerOfLateBookings }
+module.exports = { runAccessPeriods, periodRefusal, periodRefusalFor, dayRefusalFor, bookableRow, bookingsAfterPeriod, warnOwnerOfLateBookings }

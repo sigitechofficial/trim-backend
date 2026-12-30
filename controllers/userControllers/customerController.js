@@ -61,7 +61,8 @@ const chairMarket = require('../../helper/chairMarket')
 const mobileBarber = require('../../helper/mobileBarber')
 const cancelShare = require('../../helper/cancelShare')
 const { barberClash } = require('../../helper/bookingClash')
-const { periodRefusalFor, bookableRow } = require('../../helper/accessPeriods')
+const { periodRefusalFor, dayRefusalFor, bookableRow } = require('../../helper/accessPeriods')
+const staffLeave = require('../../helper/staffLeave')
 const mobileVisitStatus = require('../../helper/mobileVisitStatus')
 const visitReports = require('../../helper/visitReports')
 const ThrowNotification = require('../../utils/throwNotification')
@@ -2276,7 +2277,8 @@ exports.employeeAvailability = async (req, res, next) => {
   const bookingEmployeeId = bookingEmployee.id
 
   // Step C: a team member with branch access for a period has no slots outside it.
-  if (await periodRefusalFor(bookingEmployeeId, jobDate)) {
+  // Time off: none on a full day off either.
+  if (await dayRefusalFor(bookingEmployeeId, jobDate)) {
     return res.status(200).json(response({ data: { availableTimeSlots: [] } }))
   }
 
@@ -2317,6 +2319,10 @@ exports.employeeAvailability = async (req, res, next) => {
   // Travel time around this barber's home visits that day.
   const travel = await mobileBarber.travelBlocks([bookingEmployeeId], jobDate)
   busyTimes.push(...(travel.get(Number(bookingEmployeeId)) || []))
+
+  // Time off for half of the day counts as busy.
+  const leavePart = (await staffLeave.partsOn([bookingEmployeeId], jobDate)).get(Number(bookingEmployeeId))
+  busyTimes.push(...staffLeave.blocksFor(leavePart, openingTime, closingTime))
 
   const availableTimeSlots = Slot.getAvailableTimeSlots(
     jobDate,
@@ -2370,7 +2376,14 @@ exports.salonAvailability = async (req, res, next) => {
   })
   // Step C: and only those whose branch access (if for a period) covers that day.
   const { periodRefusal } = require('../../helper/accessPeriods')
-  const employees = allEmployees.filter((e) => !periodRefusal(e, String(jobDate).slice(0, 10)))
+  // Time off: not those off all day; half a day off is busy (below).
+  const leaveParts = await staffLeave.partsOn(allEmployees.map((e) => e.id), jobDate)
+  const employees = allEmployees.filter((e) => !periodRefusal(e, String(jobDate).slice(0, 10)) && leaveParts.get(Number(e.id)) !== 'full')
+
+  // Everyone working that day is on time off: no slots.
+  if (employees.length === 0 && [...leaveParts.values()].includes('full')) {
+    return res.status(200).json(response({ data: { availableTimeSlots: [] } }))
+  }
 
   // Fallback: no employees working that day → salon-level open/close, no breaks
   if (employees.length === 0) {
@@ -2420,6 +2433,7 @@ exports.salonAvailability = async (req, res, next) => {
           endTime: formatBusyTime(b.breakEnd),
         })),
         ...(travel.get(Number(emp.id)) || []),
+        ...staffLeave.blocksFor(leaveParts.get(Number(emp.id)), empOpeningTime, empClosingTime),
       ]
 
       return Slot.getAvailableTimeSlots(
@@ -2472,7 +2486,7 @@ exports.rescheduleSoloEmployeeAppointment = async (req, res, next) => {
   })
   if (visitMove) employeeId = req.body.employeeId = visitMove.employeeId
   // Step C: not on a day outside this team member's access to the branch.
-  const outsidePeriod = employeeId ? await periodRefusalFor(employeeId, appointment.on) : null
+  const outsidePeriod = employeeId ? await dayRefusalFor(employeeId, appointment.on) : null
   if (outsidePeriod) return res.status(200).json(response({ status: '2', message: outsidePeriod }))
 
   const appointmentDate = new Date(appointment.on)
@@ -2661,6 +2675,7 @@ exports.rescheduleMultipleEmployeeAppointment = async (req, res, next) => {
     const rows = await employee.findAll({ where: { id: employeeData.map((e) => e.id) }, attributes: ['id', 'accessFrom', 'accessUntil', 'accessState'] })
     const out = new Set(rows.filter((r) => periodRefusal(r, String(appointment.on).slice(0, 10))).map((r) => r.id))
     if (out.size) employeeData = employeeData.filter((e) => !out.has(e.id))
+    employeeData = await staffLeave.applyToRows(employeeData, appointment.on) // time off
   }
   JobsInput = Custom.assignEmployeesToServices(employeeData, assignTimeSlots)
   // Home visit: every service stays with the one barber who travels.
@@ -2675,7 +2690,7 @@ exports.rescheduleMultipleEmployeeAppointment = async (req, res, next) => {
     JobsInput = assignTimeSlots.map((slot) => ({ ...slot, employeeId: visitMove.employeeId, status: 'assign' }))
   }
   // Step C: not with a team member outside their branch access period that day.
-  const outsidePeriod = await periodRefusalFor(JobsInput.filter((j) => j.status === 'assign').map((j) => j.employeeId), appointment.on)
+  const outsidePeriod = await dayRefusalFor(JobsInput.filter((j) => j.status === 'assign').map((j) => j.employeeId), appointment.on)
   if (outsidePeriod) return res.status(200).json(response({ status: '2', message: outsidePeriod }))
   appointment.status = 'book'
   const findUnAssign =
@@ -3384,7 +3399,7 @@ exports.bookAppointment = async (req, res, next) => {
   // shops) can't be booked twice: no booking, and any held deposit is released.
   if (req.body.employeeId) {
     // Step C: not on a day outside this team member's access to the branch.
-    const outside = await periodRefusalFor(req.body.employeeId, appointment.on)
+    const outside = await dayRefusalFor(req.body.employeeId, appointment.on)
     if (outside) {
       await releaseAppHold('outside access period')
       throw new AppError(outside, 200)
@@ -3456,6 +3471,7 @@ exports.bookAppointment = async (req, res, next) => {
       const rows = await employee.findAll({ where: { id: employeeData.map((e) => e.id) }, attributes: ['id', 'accessFrom', 'accessUntil', 'accessState'] })
       const out = new Set(rows.filter((r) => periodRefusal(r, String(appointment.on).slice(0, 10))).map((r) => r.id))
       if (out.size) employeeData = employeeData.filter((e) => !out.has(e.id))
+      employeeData = await staffLeave.applyToRows(employeeData, appointment.on) // time off
     }
     JobsInput = Custom.assignEmployeesToServices(employeeData, assignTimeSlots)
   } else {

@@ -77,14 +77,16 @@ const mobileBarber = require('../../helper/mobileBarber')
 const mobileVisitStatus = require('../../helper/mobileVisitStatus')
 const visitReports = require('../../helper/visitReports')
 const { actingSalonId } = require('../../helper/branchScope')
-const { periodRefusal, periodRefusalFor, bookableRow } = require('../../helper/accessPeriods')
+const { periodRefusal, periodRefusalFor, dayRefusalFor, bookableRow } = require('../../helper/accessPeriods')
+const staffLeave = require('../../helper/staffLeave')
 
 // Step C: drop team members whose branch access (for a period) doesn't cover `on`.
+// Time off: also those off all day; a half day off counts as busy.
 async function inPeriodOnly(rows, on) {
   if (!rows?.length) return rows
   const found = await employee.findAll({ where: { id: rows.map((e) => e.id) }, attributes: ['id', 'accessFrom', 'accessUntil', 'accessState'] })
   const out = new Set(found.filter((r) => periodRefusal(r, String(on).slice(0, 10))).map((r) => r.id))
-  return out.size ? rows.filter((e) => !out.has(e.id)) : rows
+  return staffLeave.applyToRows(out.size ? rows.filter((e) => !out.has(e.id)) : rows, on)
 }
 const {
   resolveRequestActor,
@@ -1417,7 +1419,7 @@ exports.proposeBookingTime = async (req, res, next) => {
   if (employeeId && !(await activeStaffOf(request.salonDetailId, employeeId))) {
     throw new AppError('This staff member is not available.', 200)
   }
-  const outsideProposal = employeeId ? await periodRefusalFor(employeeId, on) : null
+  const outsideProposal = employeeId ? await dayRefusalFor(employeeId, on) : null
   if (outsideProposal) throw new AppError(outsideProposal, 200)
 
   // Chain the services back to back from the new start time.
@@ -1663,6 +1665,8 @@ async function proposalDays({
     },
     attributes: ['on', 'startTime', 'endTime'],
   })
+  // Time off: a full day is 'off'; half a day is busy.
+  const timeOff = await staffLeave.partsBetween(employeeId, start.toISODate(), start.plus({ days: days - 1 }).toISODate())
 
   const result = []
   for (let i = 0; i < days; i++) {
@@ -1675,7 +1679,7 @@ async function proposalDays({
       result.push({ date, status: 'closed', slots: [] })
       continue
     }
-    if (!own || !own.status) {
+    if (!own || !own.status || timeOff.get(date) === 'full') {
       result.push({ date, status: 'off', slots: [] })
       continue
     }
@@ -1688,6 +1692,7 @@ async function proposalDays({
         .filter((j) => String(j.on).slice(0, 10) === date)
         .map((j) => [toMin(j.startTime), toMin(j.endTime)]),
       ...breaks.filter((b) => b.day === weekday).map((b) => [toMin(b.breakStart), toMin(b.breakEnd)]),
+      ...staffLeave.blocksFor(timeOff.get(date), own.openingTime, own.closingTime).map((b) => [toMin(b.startTime), toMin(b.endTime)]),
     ]
     const slots = []
     for (let m = open; m + duration <= close; m += step) {
@@ -2131,7 +2136,10 @@ exports.employeesWithAllServices = async (req, res, next) => {
 exports.employeeAvailability = async (req, res, next) => {
   const { jobDate, duration, employeeId } = req.body
   // Step C: no slots on days outside this team member's access to the branch.
-  if (await periodRefusalFor(employeeId, jobDate)) {
+  // Time off: none on a day off either, except when adding to a booking
+  // already on that day (the owner kept it).
+  const addingToBooking = Number(req.body?.bookingId) > 0
+  if (await (addingToBooking ? periodRefusalFor : dayRefusalFor)(employeeId, jobDate)) {
     return res.json(returnFunction('1', 'Available Time Slots', { salonOpen: true, availableTimeSlots: [] }, ''))
   }
 
@@ -2221,6 +2229,12 @@ exports.employeeAvailability = async (req, res, next) => {
       startTime: br.breakStart,
       endTime: br.breakEnd,
     })
+  }
+
+  // Time off for half of the day counts as busy (not when adding to a booking).
+  if (employeeId > 0 && !addingToBooking) {
+    const part = (await staffLeave.partsOn([employeeId], jobDate)).get(Number(employeeId))
+    busyTimes.push(...staffLeave.blocksFor(part, employeeTiming.openingTime, employeeTiming.closingTime))
   }
 
   // Travel time around this barber's home visits that day.
@@ -2889,7 +2903,7 @@ exports.addWalkinBooking = async (req, res, next) => {
     employeeData = await inPeriodOnly(employeeData, jobDate)
     employeeData.sort((a, b) => a.jobs.length - b.jobs.length)
   } else {
-    const outside = await periodRefusalFor(employeeId, jobDate)
+    const outside = await dayRefusalFor(employeeId, jobDate)
     if (outside) throw new appError(outside, 200)
   }
 
@@ -3981,7 +3995,7 @@ exports.rescheduleSoloEmployeeAppointment = async (req, res, next) => {
     startTime: appointment.startTime,
     endTime: appointment.endTime,
   })
-  const outsideMove = employeeId ? await periodRefusalFor(employeeId, appointment.on) : null
+  const outsideMove = employeeId ? await dayRefusalFor(employeeId, appointment.on) : null
   if (outsideMove) return res.json(returnFunction('2', outsideMove, {}, ''))
 
   // services offered by single employees
@@ -4150,7 +4164,7 @@ exports.rescheduleMultipleEmployeeAppointment = async (req, res, next) => {
   JobsInput = visitMove
     ? assignTimeSlots.map((slot) => ({ ...slot, employeeId: visitMove.employeeId, status: 'assign' }))
     : Custom.assignEmployeesToServices(employeeData, assignTimeSlots)
-  const outsideMulti = await periodRefusalFor(JobsInput.filter((j) => j.status === 'assign').map((j) => j.employeeId), appointment.on)
+  const outsideMulti = await dayRefusalFor(JobsInput.filter((j) => j.status === 'assign').map((j) => j.employeeId), appointment.on)
   if (outsideMulti) return res.json(returnFunction('2', outsideMulti, {}, ''))
   appointment.status = 'book'
   const findUnAssign = JobsInput.find((el) => el.status === 'pending')

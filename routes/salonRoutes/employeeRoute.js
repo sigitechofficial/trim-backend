@@ -88,6 +88,30 @@ router.post('/bookable', catchAsync(require('../../helper/bookable').change))
 // Own "Takes client bookings" (any login, own row only): Shop management shows
 // Mobile visits and Go live only to people who take bookings.
 router.get('/my-bookable', catchAsync(require('../../helper/bookable').mine))
+// Time off (helper/staffLeave): seeing it needs team access; marking or
+// removing it is a team edit (the owner, or a manager with team access; never
+// one's own). confirm: true saves even with bookings that day.
+const staffLeave = require('../../helper/staffLeave')
+router.get('/time-off/:employee', needLevel('teamMember', 'low'), catchAsync(async (req, res) => {
+  res.json({ status: '1', message: 'Time off', data: { timeOff: await staffLeave.list(parseInt(req.params.employee, 10)) }, error: '' })
+}))
+router.post('/time-off', teamEditGuard, catchAsync(async (req, res) => {
+  const b = req.body || {}
+  const out = await staffLeave.add({
+    employeeId: parseInt(b.employeeId, 10),
+    day: String(b.day || '').slice(0, 10),
+    part: b.part,
+    paid: b.paid === true || b.paid === 'true' || b.paid === 1,
+    confirm: b.confirm === true || b.confirm === 'true',
+    salonDetailId: req.actor?.shopId,
+    byUserId: req.user?.staffUserId || req.user?.id,
+  })
+  res.json({ data: {}, error: '', ...out })
+}))
+router.post('/time-off/remove', teamEditGuard, catchAsync(async (req, res) => {
+  const out = await staffLeave.remove({ employeeId: parseInt(req.body?.employeeId, 10), id: req.body?.id })
+  res.json({ data: {}, error: '', ...out })
+}))
 // for taking profile picture of customer
 const uploadSalonImgs = multer.diskStorage({
   destination: (req, file, cb) => {

@@ -1,6 +1,8 @@
 const { tip } = require('../models')
 const { literal, Op } = require('sequelize')
 const daysOfWeek = { sun: 0, mon: 1, tue: 2, wed: 3, thu: 4, fri: 5, sat: 6 }
+const staffLeave = require('../helper/staffLeave')
+const CYCLE_DAYS = { Weekly: 7, 'Bi-weekly': 14, Monthly: 30 }
 
 function formatDate(date) {
   const options = { year: 'numeric', month: '2-digit', day: '2-digit' }
@@ -56,6 +58,21 @@ function getNextDate(date = new Date()) {
   // Ensure the time part is set to midday to avoid timezone shift issues
   adjustedDate.setHours(12, 0, 0, 0) // Set to 12:00:00 to avoid day shifts
   return adjustedDate
+}
+
+//^ Time off: unpaid days in a salary period come off at the cycle's daily
+//  rate (salary / 7, 14 or 30). Paid days, commission and rent are unchanged.
+async function cutUnpaidLeave(item, employeeId, from, to, cycle, amount) {
+  const days = await staffLeave.unpaidDays(employeeId, from, to)
+  if (!days) return item
+  const perDay = amount / (CYCLE_DAYS[cycle] || 30)
+  const cut = Math.min(perDay * days, parseFloat(item.amount) || 0)
+  item.amount = (parseFloat(item.amount) - cut).toFixed(2)
+  item.totalTransfer = addTwoNumbers(item.amount, item.tip)
+  item.unpaidLeaveDays = days
+  item.unpaidLeaveAmount = cut.toFixed(2)
+  item.salaryType = `${item.salaryType} · Unpaid leave ${days} day${days === 1 ? '' : 's'} -£${cut.toFixed(2)}`
+  return item
 }
 
 //^ Utility function to create employee response
@@ -461,6 +478,13 @@ exports.calculateDueSalaries = async (employees) => {
         )
       }
 
+      // Time off: each period runs from the previous pay date to its own.
+      let from = formatDate(lastPaymentDate)
+      for (const item of dueSalaries) {
+        await cutUnpaidLeave(item, employee?.id, from, item.expectedDate, cycle, amount)
+        from = item.expectedDate
+      }
+
       // Return employee details with the due salaries list
       return createEmployeeResponse(employee, dueSalaries)
     }),
@@ -475,7 +499,9 @@ exports.calculateSalaryFromLastDateToToday = async (
   amount,
   lastPaymentDate,
   cycle,
+  employeeId = null,
 ) => {
+  const fromDay = formatDate(lastPaymentDate)
   // Adjust lastPaymentDate to avoid issues with UTC conversion
   lastPaymentDate = getNextDate(lastPaymentDate)
   console.log(
@@ -520,6 +546,7 @@ exports.calculateSalaryFromLastDateToToday = async (
     expectedDate: formatDate(today),
     expectedDay: getDayOfWeek(today),
   }
+  if (employeeId) await cutUnpaidLeave(output, employeeId, fromDay, formatDate(today), cycle, amount)
 
   return output
 }
