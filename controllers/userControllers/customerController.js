@@ -61,7 +61,7 @@ const chairMarket = require('../../helper/chairMarket')
 const mobileBarber = require('../../helper/mobileBarber')
 const cancelShare = require('../../helper/cancelShare')
 const { barberClash } = require('../../helper/bookingClash')
-const { periodRefusalFor } = require('../../helper/accessPeriods')
+const { periodRefusalFor, bookableRow } = require('../../helper/accessPeriods')
 const mobileVisitStatus = require('../../helper/mobileVisitStatus')
 const visitReports = require('../../helper/visitReports')
 const ThrowNotification = require('../../utils/throwNotification')
@@ -1868,7 +1868,9 @@ exports.salonDetails = async (req, res, next) => {
         model: employee,
         // Step A: managers/receptionists who don't cut hair are not shown.
         // Staff who left or were switched off aren't shown either.
-        where: { isExternalEmployee: false, bookable: true, deleted: false, status: true },
+        // Bug 15: also someone whose access here starts later (slots and the
+        // booking then check the day).
+        where: { isExternalEmployee: false, bookable: true, deleted: false, ...bookableRow() },
         required: false,
         attributes: [
           'id',
@@ -2154,7 +2156,8 @@ exports.employeesWithAllServices = async (req, res, next) => {
     attributes: ['employeeId'],
     include: {
       model: employee,
-      where: { deleted: false, status: true, isExternalEmployee: false, bookable: true },
+      // Bug 15: also access that starts later; their slots check the day.
+      where: { deleted: false, isExternalEmployee: false, bookable: true, ...bookableRow() },
     },
     group: ['employeeId'],
     having: literal(`COUNT(DISTINCT serviceId) = ${services.length}`),
@@ -2349,7 +2352,9 @@ exports.salonAvailability = async (req, res, next) => {
     where: {
       salonDetailId: salon.id,
       deleted: false,
-      status: true, // a blocked row, or one whose branch access ended, can't be booked
+      // A blocked row, or one whose branch access ended, can't be booked;
+      // Bug 15: one whose access starts later can, on the days of its period.
+      ...bookableRow(jobDate),
       isExternalEmployee: false,
       bookable: true,
     },
@@ -2614,7 +2619,7 @@ exports.rescheduleMultipleEmployeeAppointment = async (req, res, next) => {
     where: {
       salonDetailId: appointment.salonDetailId,
       deleted: false,
-      status: true,
+      ...bookableRow(appointment.on), // Bug 15: access that starts later, on its days only
       isExternalEmployee: false,
       bookable: true,
     },
@@ -3403,7 +3408,7 @@ exports.bookAppointment = async (req, res, next) => {
       where: {
         salonDetailId: appointment.salonDetailId,
         deleted: false,
-        status: true,
+        ...bookableRow(appointment.on), // Bug 15: access that starts later, on its days only
         isExternalEmployee: false,
         bookable: true,
       },

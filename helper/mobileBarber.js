@@ -373,7 +373,8 @@ async function activeSettingsFor(salonDetailIds) {
   const rows = await mobileSetting.findAll({ where: { salonDetailId: salonDetailIds, enabled: true } })
   if (!rows.length) return []
   const emps = await employee.findAll({
-    where: { id: rows.map((r) => r.employeeId), deleted: false, status: true },
+    // Bug 15: also access that starts later (the visit's day is checked when booking).
+    where: { id: rows.map((r) => r.employeeId), deleted: false, ...require('./accessPeriods').bookableRow() },
     attributes: ['id', 'isOwner', 'salonDetailId', 'bookable'],
   })
   const empById = new Map(emps.map((e) => [e.id, e]))
@@ -471,7 +472,8 @@ async function quote({ salonDetailId, employeeId, lat, lng, serviceIds, on, star
   }
   if (!employeeId) return { available: false, reason: 'Please choose a barber for a home visit.' }
   const emp = await employee.findOne({
-    where: { id: employeeId, salonDetailId, deleted: false, status: true },
+    // Bug 15: access that starts later only on its days (when the day is known).
+    where: { id: employeeId, salonDetailId, deleted: false, ...require('./accessPeriods').bookableRow(on) },
     attributes: ['id', 'isOwner', 'salonDetailId', 'bookable'],
   })
   const row = emp && (await mobileSetting.findOne({ where: { employeeId: emp.id } }))

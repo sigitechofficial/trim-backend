@@ -9,14 +9,24 @@ function matches(row, where = {}) {
   for (const key of Reflect.ownKeys(where)) {
     const cond = where[key]
     const v = row[key]
-    if (Array.isArray(cond)) {
+    // Bug 15: bookableRow is { [Op.or]: [{ status: true }, scheduled...] }.
+    if (key === Op.or) {
+      if (!cond.some((w) => matches(row, w))) return false
+    } else if (key === Op.and) {
+      if (!cond.every((w) => matches(row, w))) return false
+    } else if (Array.isArray(cond)) {
       if (!cond.includes(v)) return false
     } else if (cond && typeof cond === 'object' && !(cond instanceof Date)) {
       for (const op of Reflect.ownKeys(cond)) {
         const x = cond[op]
         if (op === Op.ne && v === x) return false
-        if (op === Op.in && !x.includes(v)) return false
+        // A sub-query (live users, open shops): every seeded row passes.
+        if (op === Op.in && Array.isArray(x) && !x.includes(v)) return false
         if (op === Op.notIn && x.includes(v)) return false
+        if (op === Op.or && !x.includes(v)) return false
+        if (op === Op.gt && !(v > x)) return false
+        if (op === Op.gte && !(v >= x)) return false
+        if (op === Op.lte && !(v <= x)) return false
       }
     } else if (v !== cond) return false
   }

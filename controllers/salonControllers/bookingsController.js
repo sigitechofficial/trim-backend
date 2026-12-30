@@ -77,7 +77,7 @@ const mobileBarber = require('../../helper/mobileBarber')
 const mobileVisitStatus = require('../../helper/mobileVisitStatus')
 const visitReports = require('../../helper/visitReports')
 const { actingSalonId } = require('../../helper/branchScope')
-const { periodRefusal, periodRefusalFor } = require('../../helper/accessPeriods')
+const { periodRefusal, periodRefusalFor, bookableRow } = require('../../helper/accessPeriods')
 
 // Step C: drop team members whose branch access (for a period) doesn't cover `on`.
 async function inPeriodOnly(rows, on) {
@@ -448,7 +448,9 @@ exports.calendarAppointments = async (req, res, next) => {
   const employeCondition = {
     salonDetailId: salon?.id,
     deleted: 0,
-    status: true,
+    // Bug 15: access that starts later shows on the days of its period, so
+    // bookings made for those days have a column.
+    [Op.and]: [bookableRow(calDay)],
     isExternalEmployee: false,
     // Someone who doesn't take client bookings only shows on a day they have one.
     [Op.or]: [
@@ -1698,10 +1700,12 @@ async function proposalDays({
 }
 
 // Active (not blocked), not deleted staff of the request's shop, or null.
+// Bug 15: also access that starts later; the day is checked by the caller
+// (periodRefusalFor), so the shop hears when it starts.
 async function activeStaffOf(salonDetailId, employeeId) {
   if (!employeeId) return null
   return employee.findOne({
-    where: { id: employeeId, salonDetailId, deleted: false, status: true },
+    where: { id: employeeId, salonDetailId, deleted: false, ...bookableRow() },
     attributes: ['id'],
   })
 }
@@ -1727,6 +1731,13 @@ exports.proposalSlots = async (req, res, next) => {
     today: from.isValid ? from.toISODate() : null,
     nowTime,
   })
+  // Bug 15 / Step C: no slots on days outside this member's access period.
+  const periodRow = await employee.findOne({ where: { id: employeeId, accessUntil: { [Op.ne]: null } }, attributes: ['id', 'accessFrom', 'accessUntil', 'accessState'] })
+  if (periodRow) {
+    for (const d of result) {
+      if (periodRefusal(periodRow, d.date)) Object.assign(d, { status: 'off', slots: [] })
+    }
+  }
   return res.json(
     response({
       message: 'Proposal slots',
@@ -2040,7 +2051,8 @@ exports.employeesWithAllServices = async (req, res, next) => {
     include: {
       model: employee,
       // Bug 21: only people who take client bookings (the calendar's rule).
-      where: { deleted: false, status: true, isExternalEmployee: false, bookable: true },
+      // Bug 15: also access that starts later; their slots check the day.
+      where: { deleted: false, isExternalEmployee: false, bookable: true, ...bookableRow() },
     },
     group: ['employeeId'],
     having: literal(`COUNT(DISTINCT serviceId) = ${services.length}`),
@@ -2072,7 +2084,7 @@ exports.employeesWithAllServices = async (req, res, next) => {
             [Op.in]: employeeIds,
           },
           deleted: false,
-          status: true,
+          ...bookableRow(), // Bug 15
           isExternalEmployee: false,
           bookable: true, // Bug 21
         },
@@ -2847,7 +2859,7 @@ exports.addWalkinBooking = async (req, res, next) => {
       where: {
         salonDetailId: SalonDetail.id,
         deleted: false,
-        status: true,
+        ...bookableRow(jobDate), // Bug 15: access that starts later, on its days only
         bookable: true, // Bug 21: "Anyone" is someone who takes client bookings
       },
       attributes: ['id'],
@@ -4079,7 +4091,7 @@ exports.rescheduleMultipleEmployeeAppointment = async (req, res, next) => {
       where: {
         salonDetailId: appointment.salonDetailId,
         deleted: false,
-        status: true,
+        ...bookableRow(appointment.on), // Bug 15: access that starts later, on its days only
         isExternalEmployee: false,
         bookable: true, // Bug 21: "Anyone" is someone who takes client bookings
       },
@@ -4414,7 +4426,8 @@ exports.serviceData = async (req, res, next) => {
   const employees = await employee.findAll({
     where: {
       deleted: false,
-      status: true,
+      // Bug 15: also access that starts later, on its days only (the job's day).
+      [Op.and]: [bookableRow(jobData?.on)],
       isExternalEmployee: false,
       // Add your conditions here
       salonDetailId: await actingSalonId(req), // the acting branch (Step A)

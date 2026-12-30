@@ -2,7 +2,7 @@
 // (jobs/accessPeriodCron.js). Switching the row on or off is what the rest of
 // Trim already understands: an inactive row can't open the branch (branchScope)
 // and isn't offered to clients.
-const { Op } = require('sequelize')
+const { Op, literal } = require('sequelize')
 const db = require('../models')
 const activity = require('./activityLog')
 
@@ -38,6 +38,39 @@ function periodRefusal(row, on) {
   if (last && on > last) return `This team member works at this branch only until ${DateTime.fromISO(last).toFormat('d LLL')}. Please choose another day or team member.`
   if (first && on < first && row.accessState === 'scheduled') return `This team member starts at this branch on ${DateTime.fromISO(first).toFormat('d LLL')}. Please choose another day or team member.`
   return null
+}
+
+// Bug 15: a row whose access starts later ('scheduled') stays switched off
+// (no login, no branch) until the hourly job starts it, but clients and the
+// shop can already book it for the days of its period. Not when the person is
+// blocked or removed, or the branch is blocked or closed.
+const LIVE_USERS = '(SELECT u.id FROM users u WHERE COALESCE(u.status, 1) = 1 AND COALESCE(u.deleted, 0) = 0)'
+const OPEN_SHOPS = '(SELECT s.id FROM salonDetails s WHERE COALESCE(s.status, 1) = 1 AND s.closedAt IS NULL AND COALESCE(s.deleted, 0) = 0)'
+
+/**
+ * Where-condition for team member rows that can take a booking, in place of
+ * `status: true`: active rows as before, and 'scheduled' rows. With a shop day
+ * `on` (YYYY-MM-DD) a scheduled row only when that day is in its period;
+ * without one while its period is still ahead (the booking itself is then
+ * checked by day with periodRefusal / periodRefusalFor).
+ */
+function bookableRow(on) {
+  const day = /^\d{4}-\d{2}-\d{2}$/.test(String(on || '').slice(0, 10)) ? String(on).slice(0, 10) : null
+  const scheduled = {
+    accessState: 'scheduled',
+    deleted: false,
+    branchBlocked: { [Op.or]: [false, null] },
+    userId: { [Op.in]: literal(LIVE_USERS) },
+    salonDetailId: { [Op.in]: literal(OPEN_SHOPS) },
+  }
+  if (day) {
+    const d = DateTime.fromISO(day, { zone: UK })
+    scheduled.accessFrom = { [Op.lte]: d.endOf('day').toJSDate() }
+    scheduled.accessUntil = { [Op.gte]: d.startOf('day').toJSDate() }
+  } else {
+    scheduled.accessUntil = { [Op.gt]: new Date() }
+  }
+  return { [Op.or]: [{ status: true }, scheduled] }
 }
 
 /** periodRefusal for employee ids (a booking can have several); the first refusal or null. */
@@ -122,4 +155,4 @@ async function runAccessPeriods(now = new Date()) {
   return summary
 }
 
-module.exports = { runAccessPeriods, periodRefusal, periodRefusalFor, bookingsAfterPeriod, warnOwnerOfLateBookings }
+module.exports = { runAccessPeriods, periodRefusal, periodRefusalFor, bookableRow, bookingsAfterPeriod, warnOwnerOfLateBookings }
