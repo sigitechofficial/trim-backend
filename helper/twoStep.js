@@ -97,6 +97,9 @@ const newCode = () => String(crypto.randomInt(0, 1000000)).padStart(6, '0')
  */
 async function check(req, user) {
   if (!enabled(req)) return null
+  // Admin switch for all shops (helper/shopLoginCode.js); if it can't be read, keep asking.
+  const switchOn = await require('./shopLoginCode').isOn().catch(() => true)
+  if (!switchOn) return null
   const deviceHash = deviceHashOf(req)
   const needed = await required(user)
   if (!deviceHash) {

@@ -402,8 +402,19 @@ router.put(
 const appLinks = require('../../helper/appLinks')
 router.get('/app-links', protect, catchAsync(async (req, res) =>
   res.json({ status: '1', message: 'App links', data: await appLinks.getLinks(), error: '' })))
-router.put('/app-links', protect, catchAsync(async (req, res) =>
+router.put('/app-links', protect, adminOnly, catchAsync(async (req, res) =>
   res.json({ status: '1', message: 'Links saved.', data: await appLinks.saveLinks(req.body || {}), error: '' })))
+
+// One switch for all shops: email code on a new device at business login.
+const shopLoginCode = require('../../helper/shopLoginCode')
+router.get('/shop-login-code', protect, adminOnly, catchAsync(async (req, res) =>
+  res.json({ status: '1', message: 'Shop login code', data: { on: await shopLoginCode.isOn() }, error: '' })))
+router.put('/shop-login-code', protect, adminOnly, catchAsync(async (req, res) => {
+  const on = req.body?.on
+  if (typeof on !== 'boolean') return res.json({ status: '0', message: 'Please send on: true or false.', data: {}, error: '' })
+  const now = await shopLoginCode.setOn(on)
+  return res.json({ status: '1', message: now ? 'Login code is on for all shops.' : 'Login code is off for all shops.', data: { on: now }, error: '' })
+}))
 
 //! 9.Reports -------------------------------------------------------------------------------
 

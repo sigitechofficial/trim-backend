@@ -199,6 +199,11 @@ require('./helper/appLinks')
   .then(() => console.log('[appLinksSchema] ensured'))
   .catch((err) => console.error('[appLinksSchema] failed:', err.message))
 
+require('./helper/shopLoginCode')
+  .ensureAppSettingsSchema()
+  .then(() => console.log('[appSettingsSchema] ensured'))
+  .catch((err) => console.error('[appSettingsSchema] failed:', err.message))
+
 const { ensureBookingApprovalSchema } = require('./helper/bookingApprovalSchema')
 ensureBookingApprovalSchema(db)
   .then(() => console.log('[bookingApprovalSchema] ensured'))
