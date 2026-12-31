@@ -154,10 +154,20 @@ module.exports = function (to, data, state = 'book') {
     description = `Booking reference ${data?.id} was marked as a no-show. The client missed the scheduled booking.`
   }
 
+  // Send to the shop address the caller passes, not the customer. Callers build it
+  // as a template string, so a missing email arrives as "undefined": skip then.
+  const recipients = (Array.isArray(to) ? to : [to])
+    .map((e) => (typeof e === 'string' ? e.trim() : ''))
+    .filter((e) => e && e !== 'undefined' && e !== 'null')
+  if (!recipients.length) {
+    console.log(`AppointmentEmailsToSalon: no shop email for booking ${data?.id}, not sent`)
+    return
+  }
+
   transporter.sendMail(
     {
       from: process.env.EMAIL_USERNAME, // sender address
-      to: [client.email],
+      to: recipients,
       bcc: 'sigidevelopers@gmail.com',
       subject: subject,
       // Ensure attachments array has no undefined entries
