@@ -416,6 +416,13 @@ router.put('/shop-login-code', protect, adminOnly, catchAsync(async (req, res) =
   return res.json({ status: '1', message: now ? 'Login code is on for all shops.' : 'Login code is off for all shops.', data: { on: now }, error: '' })
 }))
 
+// Admin changes an app user's login email (not if another account has it).
+const adminUserEmail = require('../../helper/adminUserEmail')
+router.get('/user-email/:userId', protect, adminOnly, catchAsync(async (req, res) =>
+  res.json({ status: '1', message: 'User email', data: await adminUserEmail.get(req.params.userId), error: '' })))
+router.put('/user-email/:userId', protect, adminOnly, catchAsync(async (req, res) =>
+  res.json({ status: '1', message: 'Email changed.', data: await adminUserEmail.change(req.params.userId, req.body?.email), error: '' })))
+
 //! 9.Reports -------------------------------------------------------------------------------
 
 router.get(
