@@ -49,13 +49,7 @@ const jobAttributes = [
   ],
 
   [
-    literal(
-      `(SELECT CONCAT(users.firstName, ' ', users.lastName)
-                FROM users
-                INNER JOIN bookings ON bookings.customerId = users.id
-                WHERE bookings.id = jobs.bookingId
-                LIMIT 1)`,
-    ),
+    literal(require('../../helper/clientName').jobClientNameSql),
     'customerName',
   ],
   [

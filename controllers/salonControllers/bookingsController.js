@@ -392,17 +392,8 @@ exports.calendarAppointments = async (req, res, next) => {
       'color',
     ],
     [
-      literal(
-        // The name on the booking first (walk-ins have no account), then the
-        // client's account name (QA-09: tiles said "Client" for walk-ins).
-        `(SELECT COALESCE(
-             NULLIF(TRIM(CONCAT(IFNULL(bookings.clientFirstName, ''), ' ', IFNULL(bookings.clientLastName, ''))), ''),
-             NULLIF(TRIM(CONCAT(IFNULL(users.firstName, ''), ' ', IFNULL(users.lastName, ''))), ''))
-          FROM bookings
-          LEFT JOIN users ON users.id = bookings.customerId
-          WHERE bookings.id = jobs.bookingId
-          LIMIT 1)`
-      ),
+      // Account name first, then the name on the booking (walk-ins).
+      literal(require('../../helper/clientName').jobClientNameSql),
       'customerName',
     ],
     [

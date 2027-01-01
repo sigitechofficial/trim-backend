@@ -12,6 +12,7 @@
 const { Op } = require('sequelize')
 const db = require('../models')
 const activity = require('./activityLog')
+const { clientName } = require('./clientName')
 
 const DAY = 24 * 60 * 60 * 1000
 const EXPIRES_AFTER = 7 * DAY
@@ -210,11 +211,10 @@ async function describe(rule, req, salonDetailId) {
     if (!(paid > 0) || !bk.initialPaymentIntend) return null
     // A booking with a finished service can't be cancelled: the handler says so.
     if (await db.jobs.count({ where: { bookingId: bk.id, status: 'complete' } })) return null
-    let name = `${bk.clientFirstName || ''} ${bk.clientLastName || ''}`.trim()
-    if (!name && bk.customerId) {
-      const u = await db.user.findByPk(bk.customerId, { attributes: ['firstName', 'lastName'] })
-      name = `${u?.firstName || ''} ${u?.lastName || ''}`.trim()
-    }
+    const account = bk.customerId
+      ? await db.user.findByPk(bk.customerId, { attributes: ['firstName', 'lastName'] })
+      : null
+    const name = clientName(bk, account)
     const when = `${bk.on || ''} ${String(bk.startTime || '').slice(0, 5)}`.trim()
     return {
       summary: `Cancel ${name || 'a client'}'s booking on ${when} and refund ${money(paid)}`,

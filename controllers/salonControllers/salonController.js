@@ -3330,10 +3330,7 @@ exports.salonHistory = async (req, res) => {
     where: condition,
     attributes: [
       'id', 'createdAt', 'total', 'status', 'on', 'startTime', 'isMobileVisit',
-      [literal(`COALESCE(
-        NULLIF(TRIM(CONCAT(IFNULL(booking.clientFirstName, ''), ' ', IFNULL(booking.clientLastName, ''))), ''),
-        (SELECT NULLIF(TRIM(CONCAT(IFNULL(u.firstName, ''), ' ', IFNULL(u.lastName, ''))), '') FROM users u WHERE u.id = booking.customerId),
-        'Walk-in client')`), 'clientName'],
+      [literal(require('../../helper/clientName').bookingClientNameSql), 'clientName'],
       [literal(`(SELECT GROUP_CONCAT(DISTINCT s.serviceName ORDER BY j.startTime SEPARATOR ', ')
         FROM jobs j JOIN services s ON s.id = j.serviceId WHERE j.bookingId = booking.id)`), 'services'],
       [literal(`(SELECT GROUP_CONCAT(DISTINCT TRIM(CONCAT(IFNULL(u.firstName, ''), ' ', IFNULL(u.lastName, ''))) SEPARATOR ', ')
