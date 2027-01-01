@@ -15,7 +15,7 @@ async function resolveRequestActor(req) {
   return req._actor
 }
 
-const deny = (res, message) => res.json({ status: '0', message, data: {}, error: '' })
+const deny = (res, message, data = {}) => res.json({ status: '0', message, data, error: '' })
 
 const LEVELS = ['none', 'low', 'high']
 
@@ -154,7 +154,12 @@ async function sameShop(req, res, next) {
     const bookingId = await bookingIdOf(req)
     if (bookingId) {
       const row = await booking.findByPk(bookingId, { attributes: ['salonDetailId'] })
-      if (row && row.salonDetailId !== shopId) return deny(res, 'This booking belongs to another shop.')
+      if (row && row.salonDetailId !== shopId) {
+        // Another branch this login may open: name it, so the app can offer to
+        // switch. For anybody else's shop nothing more is said.
+        const mine = req.branch?.allowedSalonIds?.includes(row.salonDetailId)
+        return deny(res, 'This booking belongs to another shop.', mine ? { salonDetailId: row.salonDetailId } : {})
+      }
     }
 
     const members = [...new Set(ids([p.employee, p.employeeId, b.employeeId].filter((x) => x != null)))]

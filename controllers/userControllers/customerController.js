@@ -3940,7 +3940,8 @@ exports.fetchAppointmentsDetails = async (req, res, next) => {
   await expireOverdueRequestsSafely({ id })
   const currentDay = CustomDate.currentDay()
   const data = await booking.findOne({
-    where: { id },
+    // Only the customer's own booking (an email link can be opened by anyone).
+    where: { id, customerId: req.user.id },
     attributes: [
       'id',
       `status`,
@@ -4089,6 +4090,8 @@ exports.fetchAppointmentsDetails = async (req, res, next) => {
       },
     ],
   })
+
+  if (!data) throw new AppError('Booking not found', 200)
 
   const actualJobs = data.jobs.map((el) => {
     const obj = el.toJSON()

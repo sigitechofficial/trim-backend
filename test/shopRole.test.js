@@ -121,6 +121,19 @@ test('same shop: booking, job, member and shop ids must be the caller’s', asyn
   assert.equal(await run(load({ shopId: null }).sameShop, { salonDetailId: 99 }), 'next')
 })
 
+test('same shop: a booking of the caller’s other branch names that branch, a stranger’s does not', async () => {
+  const { sameShop } = load(OWNER, { bookings: [{ id: 80, salonDetailId: 99 }] })
+  const ask = async (allowedSalonIds) => {
+    let out
+    await sameShop({ body: { bookingId: 80 }, params: {}, branch: { allowedSalonIds } }, { json: (j) => { out = j } }, () => {})
+    return out
+  }
+  const mine = await ask([10, 99])
+  assert.equal(mine.status, '0')
+  assert.deepEqual(mine.data, { salonDetailId: 99 })
+  assert.deepEqual((await ask([10])).data, {})
+})
+
 test('appointments at low: only bookings with a service of theirs', async () => {
   const opts = {
     access: [{ employeeId: 2, key: 'appointments', level: 'low' }],
